@@ -23,10 +23,13 @@ The launcher checks for this and shows the command for your distro.
 [INSTALL.md](INSTALL.md#to-use-battlenet) has the table; on Fedora it's
 `sudo dnf install wine.i686`.
 
-On Arch, if the installer's error output has
-`nodrv_CreateWindow: no driver could be loaded` in it, Wine has no window driver:
-it needs the 32-bit libX11 and libXext, and `lib32-mesa` brings both. The
-`wine` package is no use here; on Arch it is 64-bit only.
+On Arch, without the 32-bit libX11 and libXext, Wine has no window driver
+and the installer never shows a window. Setup then stops after ten minutes
+with `Battle.net did not finish installing into … within 600s`, and no
+output from the installer. Run by hand with `WINEDEBUG=err+all`, Wine logs
+`nodrv_CreateWindow: Application tried to create a window, but no driver
+could be loaded`. `lib32-mesa` brings both libraries. The `wine` package is
+no use here; on Arch it is 64-bit only.
 
 ```bash
 sudo pacman -S lib32-mesa
@@ -43,12 +46,14 @@ The installer finished, but when Battle.net starts, no window shows and it
 closes after about two seconds. On Arch this happens when the 32-bit Vulkan
 loader (`lib32-vulkan-icd-loader`) is installed and no 32-bit driver is.
 
-Battle.net is a 32-bit program. Its GPU process logs these two lines and
-exits:
+Battle.net is a 32-bit program. Its GPU process writes these two lines to
+the newest `libcef-*.log` in
+`~/Games/Blizzard/prefix/pfx/drive_c/users/steamuser/AppData/Local/Battle.net/Logs`
+(with the default Blizzard folder), and exits:
 
 ```
 Extension not supported: VK_KHR_surface
-Exiting GPU process
+Exiting GPU process due to errors during initialization
 ```
 
 The loader only finds Vulkan drivers; it isn't one, and with none to find the
