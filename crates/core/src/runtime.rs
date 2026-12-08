@@ -378,9 +378,11 @@ pub fn remedy_for(os: &OsRelease) -> Remedy {
         // UNVERIFIED on a clean install. Arch's `wine` has been pure WoW64
         // since June 2025 and pulls no lib32 package at all; Proton's 32-bit
         // Wine still loads the host's. These are on a CachyOS desktop where
-        // Battle.net works, gnutls being the one SteamOS lacked.
+        // Battle.net works, gnutls being the one SteamOS lacked. None of
+        // them depends on lib32-fontconfig, which `BATTLE_NET_LIBS` asks
+        // for, so it is named.
         (
-            Some("sudo pacman -S lib32-gnutls lib32-freetype2 lib32-vulkan-icd-loader".to_owned()),
+            Some("sudo pacman -S lib32-gnutls lib32-freetype2 lib32-fontconfig lib32-vulkan-icd-loader".to_owned()),
             Some(
                 "lib32 packages live in the multilib repository — if pacman \
                  cannot find them, uncomment the `[multilib]` section in \
@@ -626,6 +628,24 @@ mod remedy_tests {
     fn arch_warns_about_multilib() {
         let remedy = remedy_for(&os("arch", ""));
         assert!(remedy.note.unwrap().contains("multilib"));
+    }
+
+    /// Following the Arch line has to satisfy the Battle.net libraries
+    /// check, or Battle.net is sent into the Steam Linux Runtime anyway.
+    /// A library added to the check fails here until its package is named.
+    #[test]
+    fn arch_names_every_library_the_battle_net_check_looks_for() {
+        let command = remedy_for(&os("arch", "")).command.unwrap();
+        let packages: Vec<&str> = command.split_whitespace().collect();
+        for lib in BATTLE_NET_LIBS {
+            let package = match lib {
+                "libgnutls.so.30" => "lib32-gnutls",
+                "libfreetype.so.6" => "lib32-freetype2",
+                "libfontconfig.so.1" => "lib32-fontconfig",
+                other => panic!("which Arch package brings a 32-bit {other}?"),
+            };
+            assert!(packages.contains(&package), "{lib} needs {package}: {command}");
+        }
     }
 
     /// Distributions where running a package manager would be wrong get a
