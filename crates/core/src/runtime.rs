@@ -404,20 +404,20 @@ pub fn remedy_for(os: &OsRelease) -> Remedy {
     } else if os.is("arch") {
         // VERIFIED in a clean Arch container (AMD GPU, no Steam). Arch's
         // `wine` has been pure WoW64 since June 2025 and pulls no lib32
-        // package; Proton's 32-bit Wine still loads the host's. gnutls,
-        // freetype and the Vulkan loader pass our checks, and then the
-        // installer gets no window driver: winex11 links libX11 and
-        // libXext, and of these packages only lib32-mesa brings libXext.
-        // With it, Battle.net installs, but the client closes before its
-        // login: its GPU process finds the loader and no driver. A Steam
+        // package; Proton's 32-bit Wine still loads the host's. winex11
+        // links libX11 and libXext, and of these packages only lib32-mesa
+        // brings libXext: without it the installer gets no window driver.
+        // The Vulkan loader alone is not enough either: the client's GPU
+        // process finds no driver, and it closes before its login. A Steam
         // desktop has all of it already. Both Mesa Vulkan drivers, so no
         // GPU has to be detected: on AMD or Intel the other one, with the
         // 64-bit driver it pulls in, is 37 to 88 MiB installed. NVIDIA's
-        // own is `nvidia_remedy`.
+        // own is `nvidia_remedy`. None of the packages above depends on
+        // lib32-fontconfig, which `BATTLE_NET_LIBS` asks for, so it is named.
         (
             Some(
-                "sudo pacman -S lib32-gnutls lib32-freetype2 lib32-mesa \
-                 lib32-vulkan-radeon lib32-vulkan-intel"
+                "sudo pacman -S lib32-gnutls lib32-freetype2 lib32-fontconfig \
+                 lib32-mesa lib32-vulkan-radeon lib32-vulkan-intel"
                     .to_owned(),
             ),
             Some(
@@ -667,8 +667,26 @@ mod remedy_tests {
         assert!(remedy.note.unwrap().contains("multilib"));
     }
 
-    /// The Vulkan loader alone passes every check, and then Battle.net's GPU
-    /// process finds no driver; winex11's libXext comes only with mesa.
+    /// Following the Arch line has to satisfy the Battle.net libraries
+    /// check, or Battle.net is sent into the Steam Linux Runtime anyway.
+    /// A library added to the check fails here until its package is named.
+    #[test]
+    fn arch_names_every_library_the_battle_net_check_looks_for() {
+        let command = remedy_for(&os("arch", "")).command.unwrap();
+        let packages: Vec<&str> = command.split_whitespace().collect();
+        for lib in BATTLE_NET_LIBS {
+            let package = match lib {
+                "libgnutls.so.30" => "lib32-gnutls",
+                "libfreetype.so.6" => "lib32-freetype2",
+                "libfontconfig.so.1" => "lib32-fontconfig",
+                other => panic!("which Arch package brings a 32-bit {other}?"),
+            };
+            assert!(packages.contains(&package), "{lib} needs {package}: {command}");
+        }
+    }
+
+    /// With the Vulkan loader alone, Battle.net's GPU process finds no
+    /// driver; winex11's libXext comes only with mesa.
     #[test]
     fn arch_names_a_vulkan_driver_not_just_the_loader() {
         let command = remedy_for(&os("arch", "")).command.unwrap();

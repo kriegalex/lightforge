@@ -550,7 +550,7 @@ Max locked memory         8388608              8388608              bytes
 
     #[test]
     fn a_32_bit_loader_with_a_64_bit_driver_has_no_32_bit_driver() {
-        // What the Arch command left: lib32-vulkan-icd-loader beside vulkan-radeon.
+        // What the previous Arch command left: lib32-vulkan-icd-loader beside vulkan-radeon.
         let manifests = [
             (PathBuf::from("/usr/share/vulkan/icd.d/radeon_icd.json"), ARCH_RADEON.to_owned()),
             (PathBuf::from("/usr/share/vulkan/icd.d/broken.json"), "not json".to_owned()),

@@ -18,6 +18,7 @@ depends=('glibc' 'gcc-libs' 'fontconfig' 'ttf-font' 'systemd-libs' 'python')
 optdepends=(
   'lib32-gnutls: 32-bit runtime for Battle.net (needs multilib)'
   'lib32-freetype2: 32-bit runtime for Battle.net (needs multilib)'
+  'lib32-fontconfig: 32-bit runtime for Battle.net (needs multilib)'
   'lib32-mesa: 32-bit runtime for Battle.net (needs multilib)'
   'lib32-vulkan-radeon: 32-bit runtime for Battle.net on AMD (needs multilib)'
   'lib32-vulkan-intel: 32-bit runtime for Battle.net on Intel (needs multilib)'

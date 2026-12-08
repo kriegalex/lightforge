@@ -236,7 +236,7 @@ starts and shows the command for your distro. Here they are:
 | **Fedora** | `sudo dnf install wine.i686` ✅ verified on Fedora 44 |
 | **Fedora Atomic** (Bazzite, Silverblue) | `rpm-ostree install --apply-live wine.i686` (if it refuses: without the flag, then reboot) |
 | **Debian / Ubuntu** | `sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install wine32:i386` |
-| **Arch** | `sudo pacman -S lib32-gnutls lib32-freetype2 lib32-mesa lib32-vulkan-radeon lib32-vulkan-intel` ✅ verified in a clean Arch container with an AMD GPU (multilib must be enabled; Arch's `wine` no longer brings them) |
+| **Arch** | `sudo pacman -S lib32-gnutls lib32-freetype2 lib32-fontconfig lib32-mesa lib32-vulkan-radeon lib32-vulkan-intel` ✅ verified in a clean Arch container with an AMD GPU (multilib must be enabled; Arch's `wine` no longer brings them) |
 | **openSUSE** | `sudo zypper install wine-32bit` |
 
 **Only the Fedora and Arch lines have been tested**: Fedora on a real machine,
