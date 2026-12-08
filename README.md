@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/LightforgeProject/lightforge/actions/workflows/ci.yml/badge.svg)](https://github.com/LightforgeProject/lightforge/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-E9AB28?style=flat-square)](LICENSE)
-[![Status: beta](https://img.shields.io/badge/status-1.0.0--beta.11-00B4FF?style=flat-square)](RELEASES.md)
+[![Status: beta](https://img.shields.io/badge/status-1.0.0--beta.14-00B4FF?style=flat-square)](RELEASES.md)
 [![Linux](https://img.shields.io/badge/platform-Linux-8A94A3?style=flat-square)](#install)
 [![Discord](https://img.shields.io/badge/chat-Discord-5865F2?style=flat-square)](https://discord.gg/vtTgmUV9Bq)
 
@@ -75,8 +75,8 @@ yay -S lightforge-bin   # or: yay -S lightforge
 
 Download `lightforge-installer.desktop` and double-click it. It fetches the
 newest version, verifies it, installs it into your home folder and starts
-Lightforge, no terminal needed. Run it again any time to update. Or from a
-terminal:
+Lightforge, no terminal needed. Run it again any time to update. GNOME Files
+opens it as text instead, so on GNOME, and anywhere else, use a terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/LightforgeProject/lightforge/main/packaging/installer/install.sh | bash
@@ -124,18 +124,18 @@ package Battle.net's installer needs, and how to remove Lightforge again.
 | CachyOS | 🟢 | AUR, Lightforge was developed on CachyOS |
 | Arch Linux | 🟢 | AUR, Tested on hardware |
 | Omarchy | 🟢 | AUR, works |
-| EndeavourOS | 🟠 | Not tested yet but the AUR package should work |
-| Manjaro | 🟠 | Same as EndeavourOS |
+| EndeavourOS | 🟢 | AUR, works |
+| Manjaro | 🟢 | AUR, works |
 | Fedora | 🟢 | COPR repo / RPM install, Tested on hardware |
 | Bazzite | 🟢 | dnf5 copr, Desktop and ROG Ally X, reported by players. |
 | SteamOS | 🟢 | install-script, Tested in a VM; a real Steam Deck is next. |
 | Nobara | 🟢 | COPR repo / RPM install, Tested on hardware |
-| Debian | 🟢 | deb file, Tested in a VM. |
-| Ubuntu | 🟠 | not tested yet but should work with deb file |
-| Linux Mint | 🟠 | same as ubuntu |
+| Debian | 🟢 | deb file, works |
+| Ubuntu | 🟢 | deb file, works |
+| Linux Mint | 🟢 | deb file, works |
 | Pop!_OS | 🟠 | same as ubuntu |
 | openSUSE Tumbleweed | 🟠 | not tested yet |
-| NixOS | 🟠 | not tested yet |
+| NixOS | 🟢 | nix-flake, works |
 
 If you run it on another distro, or on one of the orange ones, tell me how it
 went in [Discord](https://discord.gg/vtTgmUV9Bq) or through the in-app

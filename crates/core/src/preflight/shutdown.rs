@@ -4,10 +4,11 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
 
-use super::games::games_running;
+use super::games::{games_running, games_running_with_paths};
 use super::gate::Timing;
 use super::scan::{belongs_to, collect, owned_prefixes, refresh, scan, PrefixProcess, ProcKind};
 use super::{io, PreflightError, POLL};
+use crate::companion::Companion;
 use crate::paths::Layout;
 use crate::prefix::ProtonRunner;
 
@@ -73,6 +74,73 @@ pub(super) fn shutdown_timed(
     if !games.is_empty() {
         return Err(PreflightError::GameRunning(games));
     }
+    stop(runner, layout, grace, found, timings)
+}
+
+/// Close everything running in the prefix: Battle.net, Agent, and the
+/// companions in `tools`, which here do not count as games. For a desktop
+/// without a tray, where an app that minimizes to it cannot be quit. Refused
+/// while a game runs, which `wineserver -k` would end.
+pub fn close_all(
+    runner: &ProtonRunner,
+    layout: &Layout,
+    tools: &[Companion],
+    grace: Duration,
+) -> Result<Vec<Outcome>, PreflightError> {
+    let games: Vec<_> = games_running_with_paths(layout)
+        .into_iter()
+        .filter(|(_, argv0)| !is_tool(argv0, tools))
+        .map(|(game, _)| game)
+        .collect();
+    if !games.is_empty() {
+        return Err(PreflightError::GameRunning(games));
+    }
+    // A tool alone still shows up here: its wineserver does.
+    let found = scan(layout);
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    tracing::info!(
+        "closing everything in the prefix: {}",
+        found.iter().map(|p| format!("{} ({})", p.name, p.pid)).collect::<Vec<_>>().join(", "),
+    );
+    stop(runner, layout, grace, found, &mut Vec::new())
+}
+
+/// Whether `argv0` is one of `tools`: its own executable, or anything in its
+/// folder or below. A Squirrel or Velopack stub starts the real program from
+/// `current\` under another name (Forever Profiteer, #39).
+fn is_tool(argv0: &str, tools: &[Companion]) -> bool {
+    let path = argv0.replace('\\', "/").to_ascii_lowercase();
+    let stem = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(".exe");
+    tools.iter().any(|tool| {
+        if tool.name.to_ascii_lowercase() == stem {
+            return true;
+        }
+        // Outside the prefix it has no fixed drive letter. Directly under
+        // `Program Files (x86)` its folder would hold the WoW link too.
+        if tool.exe.is_absolute() || tool.exe.components().count() < 3 {
+            return false;
+        }
+        let Some(folder) = tool.exe.parent() else { return false };
+        let folder = format!("c:/{}/", folder.to_string_lossy().replace('\\', "/").to_ascii_lowercase());
+        path.starts_with(&folder)
+    })
+}
+
+/// `wineserver -k`, then signals for whatever of `found` outlived it.
+fn stop(
+    runner: &ProtonRunner,
+    layout: &Layout,
+    grace: Duration,
+    found: Vec<PrefixProcess>,
+    timings: &mut Vec<Timing>,
+) -> Result<Vec<Outcome>, PreflightError> {
+    let mut at = Instant::now();
+    let mut stamp = |timings: &mut Vec<Timing>, stage: &'static str| {
+        timings.push(Timing { stage, took: at.elapsed() });
+        at = Instant::now();
+    };
 
     // Idempotent and near-instant on a prefix with no server running.
     runner.wineserver_kill()?;
@@ -224,4 +292,39 @@ pub(super) fn remove_dir(dir: &Path) -> Result<Option<u64>, PreflightError> {
     let bytes = crate::fsutil::dir_size(dir);
     std::fs::remove_dir_all(dir).map_err(io(dir))?;
     Ok(Some(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::is_tool;
+    use crate::companion::Companion;
+    use crate::product::ProductCode;
+
+    fn tool(exe: &str) -> Companion {
+        let drive_c = Path::new("/prefix/pfx/drive_c");
+        Companion::new(drive_c, &drive_c.join(exe), ProductCode::Retail)
+    }
+
+    #[test]
+    fn a_tool_is_matched_by_its_executable_whatever_the_case() {
+        let tools = [tool("Program Files/Wowhead/WowheadClient.exe")];
+        assert!(is_tool(r"C:\Program Files\Wowhead\WowheadClient.exe", &tools));
+        assert!(is_tool("wowheadclient.EXE", &tools));
+        assert!(!is_tool(r"C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe", &tools));
+    }
+
+    #[test]
+    fn a_stub_started_program_in_the_tools_folder_is_the_tool() {
+        let tools = [tool("users/steamuser/AppData/Local/ForeverProfiteer/Forever Profiteer.exe")];
+        assert!(is_tool(r"C:\users\steamuser\AppData\Local\ForeverProfiteer\current\ForeverProfiteer.exe", &tools));
+        assert!(!is_tool(r"C:\users\steamuser\AppData\Local\Other\Other.exe", &tools));
+    }
+
+    #[test]
+    fn a_tool_at_a_program_folders_root_does_not_claim_the_game() {
+        let tools = [tool("Program Files (x86)/Tool.exe")];
+        assert!(!is_tool(r"C:\Program Files (x86)\World of Warcraft\_forever_\Wow.exe", &tools));
+    }
 }

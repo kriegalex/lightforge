@@ -128,7 +128,7 @@ impl Lightforge {
                 self.config.addon_manager = on;
                 self.save_config();
                 if on {
-                    return Ok(Task::done(Message::AutoUpdateAddons));
+                    return Ok(Task::none());
                 }
                 // Back and forward must not lead to a page that is gone.
                 self.visited.retain(|screen| *screen != Screen::Addons);
@@ -254,23 +254,24 @@ impl Lightforge {
     /// One addon: its detail card, and installing, reinstalling or picking a version of it.
     fn update_addon_one(&mut self, message: Message) -> Result<Task<Message>, Message> {
         Ok(match message {
-            Message::ShowAddonDetail(provider, id, name) => {
+            Message::ShowAddonDetail(provider, id, name, build) => {
                 self.addon_menu_open = None;
-                // Changelog first if installed, About when browsing.
-                let installed = self.addon_is_installed(&provider, &id);
+                // Changelog first if installed or a build was named, About
+                // when browsing.
+                let changelog = build.is_some() || self.addon_is_installed(&provider, &id);
                 self.addon_detail = Some(AddonDetail {
                     provider: provider.clone(),
                     id: id.clone(),
                     name,
                     loaded: None,
                     problem: None,
-                    tab: match installed {
+                    tab: match changelog {
                         true => DetailTab::Changelog,
                         false => DetailTab::About,
                     },
                 });
                 Task::perform(
-                    addonwork::detail(self.http.clone(), self.selected.code.clone(), provider, id),
+                    addonwork::detail(self.http.clone(), self.selected.code.clone(), provider, id, build),
                     |result| Message::AddonDetailLoaded(Box::new(result)),
                 )
             }
@@ -378,36 +379,9 @@ impl Lightforge {
         })
     }
 
-    /// Updating: checking, the bulk update, and the unattended pass before Play.
+    /// Updating: checking, the bulk update, and the end of the pass before Play.
     fn update_addon_updates(&mut self, message: Message) -> Result<Task<Message>, Message> {
         Ok(match message {
-            Message::AutoUpdateAddons => {
-                // Not while a game runs (the prefix is asked too) or the user's
-                // own addon work is: both write the same directory.
-                if !self.config.addon_manager
-                    || self.addon_auto_running
-                    || self.addons_busy
-                    || self.in_play()
-                    || self.addon_auto_done.contains(&self.selected.code)
-                {
-                    return Ok(Task::none());
-                }
-                self.addon_auto_done.push(self.selected.code.clone());
-                self.addon_auto_running = true;
-                let (tx, _rx) = tokio::sync::watch::channel(addonwork::Progress::default());
-                Task::perform(
-                    addonwork::auto_update(
-                        self.http.clone(),
-                        self.layout.clone(),
-                        self.selected.code.clone(),
-                        self.config.addon_channel,
-                        self.config.addon_auto_update,
-                        tx,
-                    ),
-                    |result| Message::AutoUpdateFinished(result.map(|r| r.map(Box::new))),
-                )
-            }
-
             Message::AutoUpdateFinished(result) => {
                 self.addon_auto_running = false;
                 let mut tasks = Vec::new();
@@ -421,19 +395,18 @@ impl Lightforge {
                                 1 => format!("{} updated automatically", report.installed[0]),
                                 n => format!("{n} addons updated automatically"),
                             });
-                            tasks.push(Task::perform(
-                                addonwork::list(
-                                    self.layout.clone(),
-                                    self.selected.code.clone(),
-                                ),
-                                |listing| Message::AddonsListed(Box::new(listing)),
-                            ));
                         }
                     }
                     // Said quietly and only here: a launcher that cannot
                     // reach CurseForge is not a launcher that cannot play.
                     Err(e) => self.addon_auto_note = Some(format!("addon check failed: {e}")),
                 }
+                // Even a pass that installed nothing may have added to the
+                // history, which comes with the listing.
+                tasks.push(Task::perform(
+                    addonwork::list(self.layout.clone(), self.selected.code.clone()),
+                    |listing| Message::AddonsListed(Box::new(listing)),
+                ));
 
                 // Whoever was waiting on this can go now.
                 if let Some((what, code)) = self.launch_after_addons.take() {

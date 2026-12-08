@@ -47,10 +47,10 @@ impl Lightforge {
                 "Keep addons up to date",
                 "Once per game per session, before you play.",
                 self.hint(
-                    "When Lightforge starts, and again the first time you switch to another \
-                     game. A launch waits for it rather than writing into the AddOns folder the \
-                     client is reading. An addon can opt out on its own, and an ignored addon \
-                     never moves either way.",
+                    "When you press Play, the first time for each game. The game starts once \
+                     the addons are written, never while the client is reading the AddOns \
+                     folder. An addon can opt out on its own, and an ignored addon never moves \
+                     either way.",
                 ),
                 switch("addon auto update", self.config.addon_auto_update, Message::AddonAutoUpdateDefault),
             ),
@@ -153,6 +153,16 @@ impl Lightforge {
                         switch("close battle.net on play", self.config.close_battle_net_on_play, Message::CloseBattleNetOnPlay),
                     ),
                 },
+                setting(
+                    "Close Battle.net and tools when Lightforge closes",
+                    "Everything left in the Wine prefix, unless a game is running.",
+                    self.hint(
+                        "For desktops without a tray, where an app that minimizes to it cannot \
+                         be quit. A running game keeps everything open: closing the prefix \
+                         would end the game too.",
+                    ),
+                    switch("close prefix on exit", self.config.close_prefix_on_exit, Message::ClosePrefixOnExit),
+                ),
             ]),
             setting_group([
                 setting(

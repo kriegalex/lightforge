@@ -123,7 +123,7 @@ pub(crate) fn back_up_before_launch(layout: &Layout, code: &ProductCode) {
 pub enum Started {
     /// The game is up; [`await_game_exit`] watches the rest of its session.
     /// `generation` is this launch's count in [`PrefixState::launches`].
-    Up { game: GameProcess, generation: u64 },
+    Up { game: GameProcess, generation: u64, slot: u8 },
     /// It ended before it was ever seen, with this to say.
     Over(String),
 }
@@ -132,15 +132,22 @@ pub enum Started {
 ///
 /// The exe is watched by name: the game is not reliably a descendant of the
 /// Proton child. If it never appears, the child's exit status is reported.
+///
+/// `slot` 1 is the main client; a higher one is a multi-box client with a
+/// config of its own.
 pub async fn start_game(
     config: Config,
     layout: Layout,
     code: ProductCode,
+    slot: u8,
     cleared: (Cleared, SharedDownloads),
 ) -> Result<Started, Problem> {
     off_runtime("game-start", move || -> Result<_, Problem> {
         let dirs = AppDirs::discover().map_err(|e| Problem::of(&e))?;
-        let planned = DirectLaunch::plan(&config, &layout, &dirs, &code, None).map_err(|e| Problem::of(&e))?;
+        let mut planned = DirectLaunch::plan(&config, &layout, &dirs, &code, None).map_err(|e| Problem::of(&e))?;
+        if slot > 1 {
+            planned.args = lightforge_core::multibox::prepare(&layout.wtf_dir(&code), slot).map_err(|e| Problem::of(&e))?;
+        }
         back_up_before_launch(&layout, &code);
         let exe = &planned.exe;
         let mut launch = planned.command();
@@ -173,7 +180,7 @@ pub async fn start_game(
                 // for every process in the prefix, which held PLAY for tens
                 // of seconds, and outlived the game by nine on a measured one.
                 reap_later(child);
-                Ok(Started::Up { game: GameProcess { pid, name: watch }, generation })
+                Ok(Started::Up { game: GameProcess { pid, name: watch }, generation, slot })
             }
             // Either the game was never recognisable or it went down with the
             // tree. Both make the child's own status the honest answer.
@@ -376,14 +383,14 @@ pub async fn launch_via_battle_net(
         }
 
         // The client raises its window for the command until the game is up;
-        // one nobody could see before goes straight back to the tray. Only
-        // with `HideOnClose` as the client last wrote it: without, the close
-        // quits the client in the middle of the launch (GlitchTip #43).
-        let closes_to_tray = battlenet::closes_to_tray(&layout, user);
-        let tray = match closes_to_tray.then(|| battlenet::ClientWindows::connect(preflight::client_pids(&layout))) {
-            Some(Ok(windows)) if windows.any_open().is_ok_and(|open| !open) => Some(windows),
-            Some(Ok(_)) | None => None,
-            Some(Err(e)) => {
+        // one nobody could see before goes straight back out of sight. Closed
+        // only with `HideOnClose` as the client last wrote it: without, the
+        // close quits the client in the middle of the launch (GlitchTip #43).
+        let to_tray = battlenet::closes_to_tray(&layout, user);
+        let out_of_sight = match battlenet::ClientWindows::connect(preflight::client_pids(&layout)) {
+            Ok(windows) if windows.any_open().is_ok_and(|open| !open) => Some(windows),
+            Ok(_) => None,
+            Err(e) => {
                 tracing::info!("Battle.net's window stays as the client leaves it: {}", chain(&e));
                 None
             }
@@ -399,11 +406,11 @@ pub async fn launch_via_battle_net(
         }
         reap_later(battlenet::launch(&runner, &layout, &launch).map_err(|e| Problem::of(&e))?);
         drop(prefix);
-        if let Some((windows, mut watch)) = tray.zip(session.as_ref().map(|log| log.follow(&install_uid))) {
-            std::thread::spawn(move || match windows.keep_closed(Instant::now() + KEEP_IN_TRAY, || watch.stage()) {
+        if let Some((windows, mut watch)) = out_of_sight.zip(session.as_ref().map(|log| log.follow(&install_uid))) {
+            std::thread::spawn(move || match windows.keep_closed(Instant::now() + KEEP_OUT_OF_SIGHT, to_tray, || watch.stage()) {
                 Ok(0) => {}
-                Ok(closed) => tracing::info!("sent Battle.net's window back to the tray {closed} time(s)"),
-                Err(e) => tracing::warn!("stopped keeping Battle.net in the tray: {}", chain(&e)),
+                Ok(away) => tracing::info!("put Battle.net's window out of sight {away} time(s)"),
+                Err(e) => tracing::warn!("stopped keeping Battle.net's window out of sight: {}", chain(&e)),
             });
         }
 
@@ -513,9 +520,9 @@ pub(crate) const GAME_GONE_WITHIN: Duration = Duration::from_secs(15);
 /// about 15 ms.
 pub(crate) const TAKEN_WITHIN: Duration = Duration::from_secs(10);
 
-/// How long after a hand-off the client's window is sent back to the tray.
+/// How long after a hand-off the client's window is kept out of sight.
 /// It closes it itself once the game runs: 3.3 s after a cold start, measured.
-pub(crate) const KEEP_IN_TRAY: Duration = Duration::from_secs(8);
+pub(crate) const KEEP_OUT_OF_SIGHT: Duration = Duration::from_secs(8);
 
 /// How long a handed-off game gets to appear before the launcher stops
 /// claiming a launch is in progress.

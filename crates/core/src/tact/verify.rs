@@ -22,7 +22,7 @@
 //! Repair removes damaged entries from the index; the planner then sees the
 //! files as absent and the download path fetches them again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
@@ -32,7 +32,7 @@ use std::time::{Duration, SystemTime};
 
 use super::download::Cancel;
 use super::entry::Header;
-use super::idx::{Entry, Index, CASC_ENTRY_HEADER, KEY_SIZE};
+use super::idx::{Entry, Index, CASC_ENTRY_HEADER, CASC_ENTRY_HEADER_U32, KEY_SIZE};
 use super::storage::{archive_name, blte_payload, resolve_data_dir, Storage, StorageError};
 use super::writer::StoreLock;
 
@@ -62,6 +62,10 @@ pub enum Fault {
     WrongPayload,
     /// A chunk's bytes do not hash to the checksum its table gives.
     BadChunk,
+    /// A headerless alias whose headed entry is gone. The client reads a key
+    /// at its header, so it cannot load the file ("InvalidSpan", wowf
+    /// 70938, 2026-11-13), and the planner counts the key as present.
+    LoneAlias,
 }
 
 impl Fault {
@@ -77,6 +81,7 @@ impl Fault {
             Self::MalformedBlte => "chunk table is unreadable",
             Self::WrongPayload => "file does not hash to its key",
             Self::BadChunk => "a chunk does not match its checksum",
+            Self::LoneAlias => "only a headerless copy is indexed",
         }
     }
 }
@@ -110,6 +115,9 @@ pub struct Report {
     /// Archives named by the index that are not on disk.
     pub missing_archives: Vec<u16>,
     pub damaged: Vec<Damage>,
+    /// Bucket indices that would not parse. Their files read as absent until
+    /// a repair replaces each with an empty one and a download refetches them.
+    pub damaged_indices: Vec<PathBuf>,
     /// Files a deep scan cannot check (patch manifests); never repaired.
     pub unverifiable: u64,
     /// The store as it was when the scan began, for [`repair_unchanged`].
@@ -118,7 +126,7 @@ pub struct Report {
 
 impl Report {
     pub fn is_healthy(&self) -> bool {
-        self.damaged.is_empty()
+        self.damaged.is_empty() && self.damaged_indices.is_empty()
     }
 }
 
@@ -128,6 +136,7 @@ pub fn scan(store: &Storage, mut on_progress: impl FnMut(Progress)) -> Report {
     let data_dir = store.data_dir().to_path_buf();
     let mut report = Report {
         snapshot: Snapshot::take(&data_dir).unwrap_or_default(),
+        damaged_indices: store.damaged_indices().to_vec(),
         ..Report::default()
     };
 
@@ -135,6 +144,7 @@ pub fn scan(store: &Storage, mut on_progress: impl FnMut(Progress)) -> Report {
     let mut entries: Vec<Entry> = store.files().copied().collect();
     entries.sort_unstable_by_key(|e| (e.archive_id, e.offset));
     let total = entries.len() as u64;
+    let aliases = Aliases::of(&entries);
 
     let mut lengths: BTreeMap<u16, Option<u64>> = BTreeMap::new();
     let mut open: Option<(u16, File)> = None;
@@ -198,7 +208,7 @@ pub fn scan(store: &Storage, mut on_progress: impl FnMut(Progress)) -> Report {
         report.headers_read += 1;
         report.bytes_read += CASC_ENTRY_HEADER as u64;
 
-        if let Some(fault) = fault_in(&header, &entry) {
+        if let Some(fault) = fault_in(&header, &entry, &aliases) {
             report.damaged.push(Damage { entry, fault });
         }
     }
@@ -215,10 +225,10 @@ pub fn scan(store: &Storage, mut on_progress: impl FnMut(Progress)) -> Report {
 /// Check one header against the index entry that pointed at it.
 ///
 /// An entry pointing straight at `BLTE` is a headerless alias (see
-/// [`super::storage`]) and has no header to check.
-fn fault_in(header: &[u8], entry: &Entry) -> Option<Fault> {
+/// [`super::storage`]) and has no header to check, only a headed twin.
+fn fault_in(header: &[u8], entry: &Entry, aliases: &Aliases) -> Option<Fault> {
     if header.starts_with(b"BLTE") {
-        return None;
+        return (!aliases.twinned(entry)).then_some(Fault::LoneAlias);
     }
     let parsed = Header::parse(header)?;
     if parsed.key != entry.key {
@@ -231,6 +241,24 @@ fn fault_in(header: &[u8], entry: &Entry) -> Option<Fault> {
         return Some(Fault::BadChecksum);
     }
     None
+}
+
+/// Where an alias may sit: just past the header of an entry with its key.
+struct Aliases(HashSet<([u8; KEY_SIZE], u16, u32)>);
+
+impl Aliases {
+    fn of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Self {
+        Self(
+            entries
+                .into_iter()
+                .map(|e| (e.key, e.archive_id, e.offset + CASC_ENTRY_HEADER_U32))
+                .collect(),
+        )
+    }
+
+    fn twinned(&self, alias: &Entry) -> bool {
+        self.0.contains(&(alias.key, alias.archive_id, alias.offset))
+    }
 }
 
 /// Verify every file in the store at `path` down to its last byte.
@@ -246,7 +274,7 @@ pub fn deep_scan(
     let data_dir = resolve_data_dir(path.as_ref());
     // Before the indices load, so a write during the load is caught too.
     let before = Snapshot::take(&data_dir)?;
-    let store = Storage::open(path.as_ref())?;
+    let store = Storage::open_skipping_damaged(path.as_ref())?;
 
     let mut by_archive: BTreeMap<u16, Vec<Entry>> = BTreeMap::new();
     for entry in store.files() {
@@ -262,12 +290,13 @@ pub fn deep_scan(
 
     let total = work.iter().map(|(_, e)| e.len() as u64).sum();
     let bytes_total = work.iter().flat_map(|(_, e)| e).map(|e| u64::from(e.size)).sum();
+    let aliases = Aliases::of(work.iter().flat_map(|(_, e)| e));
     let shared = Shared::default();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
 
     let parts: Vec<Part> = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..threads)
-            .map(|_| scope.spawn(|| deep_worker(&data_dir, &work, &shared, cancel)))
+            .map(|_| scope.spawn(|| deep_worker(&data_dir, &work, &aliases, &shared, cancel)))
             .collect();
 
         while !workers.iter().all(|w| w.is_finished()) {
@@ -288,7 +317,11 @@ pub fn deep_scan(
         return Err(VerifyError::StoreChanged);
     }
 
-    let mut report = Report { snapshot: before, ..Report::default() };
+    let mut report = Report {
+        snapshot: before,
+        damaged_indices: store.damaged_indices().to_vec(),
+        ..Report::default()
+    };
     for part in parts {
         report.checked += part.checked;
         report.headers_read += part.headers_read;
@@ -340,6 +373,7 @@ struct Part {
 fn deep_worker(
     data_dir: &Path,
     work: &[(u16, Vec<Entry>)],
+    aliases: &Aliases,
     shared: &Shared,
     cancel: &Cancel,
 ) -> Part {
@@ -387,7 +421,7 @@ fn deep_worker(
             shared.bytes.fetch_add(u64::from(entry.size), Ordering::Relaxed);
 
             let header = match buf.get(..CASC_ENTRY_HEADER) {
-                Some(header) => fault_in(header, entry),
+                Some(header) => fault_in(header, entry, aliases),
                 None => Some(Fault::Unreadable),
             };
             match header.map_or_else(|| payload(&buf, &entry.key), Payload::Damaged) {
@@ -513,15 +547,35 @@ pub fn repair_unchanged(data_dir: &Path, report: &Report) -> Result<usize, Verif
     if Snapshot::take(data_dir)? != report.snapshot {
         return Err(VerifyError::StoreChanged);
     }
+    replace_damaged_indices(data_dir, &report.damaged_indices)?;
     remove_entries(data_dir, report.damaged.iter().map(|d| d.entry))
 }
 
-/// Remove damaged entries from the store's indices, returning how many: the
-/// next download fetches them again. Archives are not touched. Never against
-/// a live client, which memory-maps the indices.
-pub fn repair(data_dir: &Path, damaged: &[Damage]) -> Result<usize, VerifyError> {
+/// Remove what `report` found damaged from the store's indices, returning how
+/// many entries went: the next download fetches them again. Archives are not
+/// touched. Never against a live client, which memory-maps the indices.
+pub fn repair(data_dir: &Path, report: &Report) -> Result<usize, VerifyError> {
     let _lock = StoreLock::acquire(data_dir)?;
-    remove_entries(data_dir, damaged.iter().map(|d| d.entry))
+    replace_damaged_indices(data_dir, &report.damaged_indices)?;
+    remove_entries(data_dir, report.damaged.iter().map(|d| d.entry))
+}
+
+/// Swap each unreadable bucket index for an empty generation, then delete it.
+/// Its files become absent and the next download fetches them, a sixteenth
+/// of the store; the archive bytes they held are left for compaction.
+fn replace_damaged_indices(data_dir: &Path, damaged: &[PathBuf]) -> Result<(), VerifyError> {
+    for path in damaged {
+        let Some((bucket, _)) = path
+            .file_name()
+            .and_then(|name| super::idx::parse_file_name(&name.to_string_lossy()))
+        else {
+            continue;
+        };
+        Index::new(bucket).save_new_generation(data_dir)?;
+        std::fs::remove_file(path).map_err(|source| super::idx::IdxError::Io { path: path.clone(), source })?;
+        tracing::warn!("replaced the unreadable index {} with an empty one", path.display());
+    }
+    Ok(())
 }
 
 /// Drop `entries` from the latest generation of each bucket's index, writing
@@ -613,12 +667,98 @@ mod tests {
     }
 
     #[test]
-    fn a_headerless_alias_is_not_reported_as_damage() {
+    fn a_headerless_alias_beside_its_headed_entry_is_not_damage() {
         // The bytes at an alias's offset are its BLTE payload, not a header.
         let mut bytes = [0u8; CASC_ENTRY_HEADER];
         bytes[..4].copy_from_slice(b"BLTE");
+        let headed = Entry { key: [5; 9], archive_id: 4, offset: 1000, size: 130 };
         let alias = Entry { key: [5; 9], archive_id: 4, offset: 1030, size: 100 };
-        assert_eq!(fault_in(&bytes, &alias), None);
+        assert_eq!(fault_in(&bytes, &alias, &Aliases::of([&headed, &alias])), None);
+    }
+
+    #[test]
+    fn a_headerless_alias_without_its_headed_entry_is_damage() {
+        let mut bytes = [0u8; CASC_ENTRY_HEADER];
+        bytes[..4].copy_from_slice(b"BLTE");
+        let alias = Entry { key: [5; 9], archive_id: 4, offset: 1030, size: 100 };
+        // Same key, but in another archive: not the header in front of it.
+        let elsewhere = Entry { key: [5; 9], archive_id: 5, offset: 1000, size: 130 };
+        assert_eq!(fault_in(&bytes, &alias, &Aliases::of([&alias, &elsewhere])), Some(Fault::LoneAlias));
+    }
+
+    /// The reported store: the alias left, its headed entry gone. Scan and
+    /// repair must hand the key back to the planner.
+    #[test]
+    fn a_lone_alias_is_scanned_as_damage_and_repaired_away() {
+        // Longer than a header, as every real file is: the scan reads 30 bytes.
+        let dir = store_with(&[(1, &[b"BLTE\0\0\0\0".as_slice(), &[b'N'; 56]].concat())]);
+        let data = dir.path().join("Data").join("data");
+        let headed = *open(&dir).files().next().unwrap();
+        let header = CASC_ENTRY_HEADER_U32;
+        let alias = Entry { offset: headed.offset + header, size: headed.size - header, ..headed };
+
+        let path = crate::tact::idx::discover(&data)
+            .unwrap()
+            .into_iter()
+            .find(|p| Index::load(p).unwrap().files().any(|e| e.key == headed.key))
+            .unwrap();
+        let mut index = Index::load(&path).unwrap();
+        assert!(index.remove_entry(&headed));
+        index.insert(alias);
+        index.save_generation(&data, 0x40).unwrap();
+
+        let report = scan(&open(&dir), |_| {});
+        assert_eq!(report.damaged, vec![Damage { entry: alias, fault: Fault::LoneAlias }]);
+        assert_eq!(repair(&data, &report).unwrap(), 1);
+        assert_eq!(open(&dir).files().count(), 0, "the planner sees the key as absent");
+    }
+
+    /// Truncate the index holding file `n` of [`store_with`] into its
+    /// entries, as a cut-off write or a bad disk would, and return its path.
+    fn truncate_index_of(dir: &tempfile::TempDir, n: u8) -> PathBuf {
+        let data = dir.path().join("Data").join("data");
+        let path = crate::tact::idx::discover(&data)
+            .unwrap()
+            .into_iter()
+            .find(|p| Index::load(p).unwrap().files().any(|e| e.key[0] == n))
+            .unwrap();
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(40).unwrap();
+        path
+    }
+
+    #[test]
+    fn opening_a_store_with_a_truncated_index_names_the_file() {
+        let dir = store_with(&[(1, b"hello"), (2, b"world")]);
+        let path = truncate_index_of(&dir, 1);
+        match Storage::open(dir.path()) {
+            Err(StorageError::DamagedIndex { path: named, .. }) => assert_eq!(named, path),
+            other => panic!("expected DamagedIndex, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_deep_scan_reports_a_truncated_index_and_checks_the_rest() {
+        let dir = store_with(&[(1, b"hello"), (2, b"world")]);
+        let path = truncate_index_of(&dir, 1);
+        let report = deep_scan(dir.path(), &Cancel::new(), |_| {}).unwrap();
+        assert_eq!(report.damaged_indices, vec![path]);
+        assert_eq!(report.checked, 1);
+        assert!(!report.is_healthy());
+    }
+
+    #[test]
+    fn repair_replaces_a_truncated_index_so_the_store_opens_again() {
+        let dir = store_with(&[(1, b"hello"), (2, b"world")]);
+        let data = dir.path().join("Data").join("data");
+        let path = truncate_index_of(&dir, 1);
+        let report = scan(&Storage::open_skipping_damaged(dir.path()).unwrap(), |_| {});
+
+        repair_unchanged(&data, &report).unwrap();
+
+        assert!(!path.exists());
+        let store = open(&dir);
+        assert_eq!(store.files().count(), 1, "the other bucket's file is kept");
+        assert!(store.files().all(|e| e.key[0] == 2));
     }
 
     #[test]
@@ -690,7 +830,8 @@ mod tests {
             let entry = *store.files().next().unwrap();
             vec![Damage { entry, fault: Fault::BadChecksum }]
         };
-        assert_eq!(repair(&data, &damaged).unwrap(), 1);
+        let report = Report { damaged: damaged.clone(), ..Report::default() };
+        assert_eq!(repair(&data, &report).unwrap(), 1);
 
         // Gone from the index, so the planner counts it absent.
         let store = open(&dir);
@@ -706,7 +847,7 @@ mod tests {
     fn repairing_nothing_changes_nothing() {
         let dir = store_with(&[(1, b"hello")]);
         let data = dir.path().join("Data").join("data");
-        assert_eq!(repair(&data, &[]).unwrap(), 0);
+        assert_eq!(repair(&data, &Report::default()).unwrap(), 0);
         assert_eq!(open(&dir).files().count(), 1);
     }
 

@@ -11,12 +11,12 @@ Everything below installs the same two binaries, the menu entry and the icons.
 
 Download `lightforge_<version>_amd64.deb` from the
 [releases page](https://github.com/LightforgeProject/lightforge/releases).
-The file name says `1.0.0.beta.11` because GitHub doesn't allow a `~` in an
+The file name says `1.0.0.beta.14` because GitHub doesn't allow a `~` in an
 asset name. The version inside the package, which `apt` reads and sorts by,
-is `1.0.0~beta.11`:
+is `1.0.0~beta.14`:
 
 ```bash
-sudo apt install ./lightforge_1.0.0.beta.11-1_amd64.deb
+sudo apt install ./lightforge_1.0.0.beta.14-1_amd64.deb
 ```
 
 It needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12 or anything later.
@@ -42,7 +42,7 @@ Without the repository, download `lightforge-<version>.x86_64.rpm` from the
 and install it by hand. You then download each new release yourself:
 
 ```bash
-sudo dnf install ./lightforge-1.0.0.beta.11-1.x86_64.rpm
+sudo dnf install ./lightforge-1.0.0.beta.14-1.x86_64.rpm
 ```
 
 The same file installs on openSUSE with `sudo zypper install`. Like the
@@ -256,6 +256,13 @@ Two more details:
 - On Debian, installing Steam also fixes it, because the Steam package enables
   i386 and pulls in the 32-bit libraries. You shouldn't need Steam for this,
   though.
+
+**With Steam, you may not need the table at all.** When gnutls, freetype or
+fontconfig has no 32-bit build, Lightforge runs Battle.net inside Steam's own
+Steam Linux Runtime, which brings them. On SteamOS and atomic systems
+(Bazzite, Silverblue) that's the better way: nothing gets layered onto the
+system. Steam needs the runtime installed; Lightforge gives you the link if
+it isn't.
 
 **You can skip Battle.net.** Decline it during setup. WoW works without it,
 but you won't have the in-game shop, the Token or the other games.
