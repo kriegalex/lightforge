@@ -57,9 +57,10 @@ Exiting GPU process due to errors during initialization
 ```
 
 The loader only finds Vulkan drivers; it isn't one, and with none to find the
-GPU process has nothing to draw with. `pacman -Qq | grep lib32-vulkan` lists
-what you have: if only `lib32-vulkan-icd-loader` shows up, that is probably
-the cause.
+GPU process has nothing to draw with. `lightforge doctor` (Settings → About →
+Diagnostics in the app) reports it as `32-bit vulkan: no 32-bit driver`, with
+the command for your distro. `pacman -Qq | grep lib32-vulkan` lists what you
+have: if only `lib32-vulkan-icd-loader` shows up, that is probably the cause.
 
 Install the 32-bit driver for your GPU (multilib must be enabled):
 
