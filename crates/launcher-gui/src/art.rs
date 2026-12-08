@@ -105,7 +105,7 @@ pub fn decode_bundled(bytes: &'static [u8]) -> Handle {
 /// `None` if it does not decode, after a line in the log: a taskbar with the
 /// generic placeholder is a launcher that works, and refusing to open over a
 /// picture is not. Not `iced::window::icon::from_file_data`: that needs iced's
-/// `image` feature, which turns on every codec of iced's own image 0.25 (the
+/// `image` feature, which turns on every codec of image 0.25 (the
 /// iced entry in the workspace `Cargo.toml` has the cost).
 pub fn window_icon(bytes: &[u8]) -> Option<iced::window::Icon> {
     let rgba = match image::load_from_memory(bytes) {
