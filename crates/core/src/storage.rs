@@ -3,8 +3,6 @@
 //! Read-only apart from [`clear_cache`] and [`clear_library`], which never
 //! touch game files.
 
-use std::ffi::CString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::fsutil::dir_size;
@@ -111,6 +109,10 @@ pub fn report(layout: &Layout, dirs: &AppDirs) -> Report {
     let prefix_on = layout.compat_data();
     // Battle.net's own titles, attributed to the drive they are on.
     let installed = battle_net_games(layout);
+    // Walked once: the games in it are measured already, and the prefix is
+    // hundreds of thousands of small files.
+    let games_measured: Vec<(&Path, u64)> = installed.iter().map(|g| (g.path.as_path(), g.bytes)).collect();
+    let prefix_bytes = dir_size_besides(&prefix_on, &games_measured);
     // The library whose root contains the prefix.
     let prefix_owner = layout
         .libraries()
@@ -168,10 +170,12 @@ pub fn report(layout: &Layout, dirs: &AppDirs) -> Report {
                     let marker = std::fs::metadata(library.marker())
                         .map(|m| m.len())
                         .unwrap_or(0);
+                    let mut measured = games_measured.clone();
+                    measured.push((&install, wow));
                     usage.push(Usage {
                         label: "Other games".to_owned(),
                         path: library.games().to_path_buf(),
-                        bytes: dir_size(library.games())
+                        bytes: dir_size_besides(library.games(), &measured)
                             .saturating_sub(wow)
                             .saturating_sub(in_games)
                             .saturating_sub(marker),
@@ -182,7 +186,7 @@ pub fn report(layout: &Layout, dirs: &AppDirs) -> Report {
                         // The prefix minus Battle.net's games inside it.
                         usage.push(Usage {
                             label: "Wine prefix and Battle.net".to_owned(),
-                            bytes: dir_size(&prefix_on).saturating_sub(
+                            bytes: prefix_bytes.saturating_sub(
                                 mine.iter()
                                     .filter(|g| g.path.starts_with(&prefix_on))
                                     .map(|g| g.bytes)
@@ -247,7 +251,7 @@ pub fn report(layout: &Layout, dirs: &AppDirs) -> Report {
         app_root: dirs.data_dir().to_path_buf(),
         app_disk: disk(dirs.data_dir()).ok(),
         prefix: PrefixUsage {
-            bytes: dir_size(&prefix_on),
+            bytes: prefix_bytes,
             disk: disk(&prefix_on).ok(),
             path: prefix_on,
         },
@@ -339,19 +343,8 @@ const SHADER_CACHE_DIR: &str = "dxvk";
 #[allow(clippy::useless_conversion)]
 pub fn disk(path: &Path) -> Result<Disk, StorageError> {
     let existing = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/"));
-    let err = |source| StorageError::Disk { path: existing.to_path_buf(), source };
-
-    let c_path = CString::new(existing.as_os_str().as_bytes())
-        .map_err(|e| err(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)))?;
-    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `c_path` is a valid NUL-terminated string and `stat` is a
-    // correctly sized out-parameter that statvfs fully initialises on success.
-    let rc = unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) };
-    if rc != 0 {
-        return Err(err(std::io::Error::last_os_error()));
-    }
-    // SAFETY: statvfs returned 0, so the struct is initialised.
-    let stat = unsafe { stat.assume_init() };
+    let stat = crate::fsutil::statvfs(existing)
+        .map_err(|source| StorageError::Disk { path: existing.to_path_buf(), source })?;
     let block = u64::from(stat.f_frsize);
     Ok(Disk {
         total: u64::from(stat.f_blocks) * block,
@@ -363,16 +356,7 @@ pub fn disk(path: &Path) -> Result<Disk, StorageError> {
 /// `noexec`.
 pub(crate) fn is_noexec(path: &Path) -> std::io::Result<bool> {
     let existing = path.ancestors().find(|p| p.exists()).unwrap_or(Path::new("/"));
-    let c_path = CString::new(existing.as_os_str().as_bytes())
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: as in `disk`.
-    let rc = unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: statvfs returned 0, so the struct is initialised.
-    Ok(unsafe { stat.assume_init() }.f_flag & libc::ST_NOEXEC != 0)
+    Ok(crate::fsutil::statvfs(existing)?.f_flag & libc::ST_NOEXEC != 0)
 }
 
 /// Whether nothing is installed under this library root, so moving it is
@@ -389,10 +373,11 @@ pub fn holds_wow(layout: &Layout, library: &crate::library::Library) -> bool {
     library.state().is_present() && !is_empty_dir(&layout.wow_install_in(library))
 }
 
-/// Whether a directory has nothing of ours in it.
+/// Whether a directory has nothing of ours in it. Missing counts as empty;
+/// unreadable does not, so nothing is written over what could not be seen.
 ///
 /// The library's own marker does not count.
-fn is_empty_dir(dir: &Path) -> bool {
+pub(crate) fn is_empty_dir(dir: &Path) -> bool {
     match std::fs::read_dir(dir) {
         Ok(entries) => entries
             .flatten()
@@ -432,6 +417,28 @@ fn clearable_entries(dirs: &AppDirs) -> Vec<PathBuf> {
         .filter(|entry| entry.file_name() != SHADER_CACHE_DIR)
         .map(|entry| entry.path())
         .collect()
+}
+
+/// [`dir_size`], taking each folder in `measured` at the size given instead
+/// of walking it again.
+fn dir_size_besides(dir: &Path, measured: &[(&Path, u64)]) -> u64 {
+    if let Some((_, bytes)) = measured.iter().find(|(path, _)| *path == dir) {
+        return *bytes;
+    }
+    if !measured.iter().any(|(path, _)| path.starts_with(dir)) {
+        return dir_size(dir);
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(t) if t.is_dir() => dir_size_besides(&entry.path(), measured),
+            Ok(t) if t.is_file() => entry.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => 0,
+        })
+        .sum()
 }
 
 fn entry_size(path: &Path) -> u64 {

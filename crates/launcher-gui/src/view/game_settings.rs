@@ -50,7 +50,8 @@ impl Lightforge {
             ));
         }
 
-        container(
+        dialog_card(
+            680.0,
             column![
                 heading,
                 container(focus::region(
@@ -64,10 +65,6 @@ impl Lightforge {
             ]
             .spacing(theme::LG),
         )
-        .width(Length::Fixed(680.0))
-        .padding(theme::LG)
-        .style(theme::dialog)
-        .into()
     }
 
     /// A switch for a tool that may not be installed: dimmed, and said so,
@@ -190,53 +187,32 @@ impl Lightforge {
             ));
         }
 
-        // Only where the build has textures behind the option.
-        if let Some(bytes) = settings.textures_bytes {
-            let on = self.opted_optional(&settings.code).iter().any(|n| n == HIGH_RES);
-            let working = matches!(
-                settings.textures,
-                TexturesStep::Planning | TexturesStep::Removing
-            );
-            // Battle.net's update of Forever reclaimed the whole 37 GiB pack:
-            // its query for that update had no HighRes.
-            let about = match (&settings.textures, on) {
-                (TexturesStep::Planning, _) => "Working out what can be deleted…".to_owned(),
-                (TexturesStep::Removing, _) => {
+        // Only where an earlier opt-in left the pack on disk.
+        if let Some(bytes) = settings.textures_found {
+            let removing = self.removing_textures.as_ref() == Some(&settings.code);
+            let working = removing || matches!(settings.textures, TexturesStep::Planning);
+            let about = match &settings.textures {
+                _ if removing => {
                     "Deleting the textures. This rewrites game archives and takes a minute."
                         .to_owned()
                 }
-                (_, true) => format!(
-                    "Downloaded and kept up to date, {}. Only Lightforge keeps them: an \
-                     update from Battle.net deletes them.",
-                    size_of(bytes)
-                ),
-                (_, false) => format!(
-                    "Sharper textures, {}. Switching on starts the download. Only Lightforge \
-                     keeps them: an update from Battle.net deletes them.",
+                TexturesStep::Planning => "Working out what can be deleted…".to_owned(),
+                _ => format!(
+                    "{} on disk from an earlier download. Lightforge no longer \
+                     downloads or updates them.",
                     size_of(bytes)
                 ),
             };
-            let switch: Element<'a, Message> = match working || self.locked() {
-                true => iced::widget::toggler(on)
-                    .size(theme::tap_text(20.0))
-                    .style(theme::switch)
-                    .into(),
-                false => clickable(
-                    "high res textures",
-                    iced::widget::toggler(on)
-                        .on_toggle(|on| Message::OptionalContent(HIGH_RES.to_owned(), on))
-                        .size(theme::tap_text(20.0))
-                        .style(theme::switch),
-                ),
-            };
-            rows.push(setting(optional_label(HIGH_RES), about, None, switch));
+            let delete = secondary("Delete", Message::DeleteTextures)
+                .enabled(!working && !self.locked() && !matches!(settings.textures, TexturesStep::Ask(_)));
+            rows.push(setting("High-resolution textures", about, None, delete));
 
             // The question, in the group it belongs to, once it is asked.
             if let TexturesStep::Ask(plan) = &settings.textures {
                 rows.push(setting(
-                    "Delete the texture files too?",
+                    "Delete the texture files?",
                     format!(
-                        "Switched off. Deleting them frees {} and leaves everything else alone.",
+                        "Deleting them frees {} and leaves everything else alone.",
                         size_of(plan.freed)
                     ),
                     None,
@@ -255,15 +231,14 @@ impl Lightforge {
 
     /// The environment-variable editor of one scope, with what is wrong in it.
     pub(crate) fn environment_group(&self, scope: Scope) -> Element<'_, Message> {
-        let content = match scope {
-            Scope::Product => &self.env_editor,
-            Scope::BattleNet => &self.bnet_env_editor,
+        let (content, unused) = match scope {
+            Scope::Product => (&self.env_editor, &self.env_unused),
+            Scope::BattleNet => (&self.bnet_env_editor, &self.bnet_env_unused),
         };
         let key = match scope {
             Scope::Product => "environment",
             Scope::BattleNet => "bnet environment",
         };
-        let (_, bad) = lightforge_core::tweaks::parse_env(&content.text());
 
         let mut body = column![
             muted("Extra environment variables for the launch, one KEY=value per line.".to_owned(), theme::LABEL),
@@ -280,10 +255,9 @@ impl Lightforge {
         ]
         .spacing(theme::SM);
 
-        if !bad.is_empty() {
-            let lines: Vec<String> = bad.iter().map(ToString::to_string).collect();
+        if !unused.is_empty() {
             body = body.push(
-                text(format!("Not used: {}", lines.join(", ")))
+                text(format!("Not used: {}", unused.join(", ")))
                     .size(theme::LABEL)
                     .color(theme::ERROR),
             );
@@ -365,13 +339,7 @@ impl Lightforge {
     fn game_group<'a>(&'a self, settings: &'a GameSettings) -> Element<'a, Message> {
         let can = self.can_maintain();
         let dir = self.layout.product_dir(&settings.code);
-        let shown = match std::env::var_os("HOME").filter(|home| !home.is_empty()) {
-            Some(home) => match dir.strip_prefix(&home) {
-                Ok(rest) => Path::new("~").join(rest).display().to_string(),
-                Err(_) => dir.display().to_string(),
-            },
-            None => dir.display().to_string(),
-        };
+        let shown = home_relative(&dir);
 
         let mut rows = vec![
             setting(
@@ -530,14 +498,6 @@ impl Lightforge {
             Kind::Managed => Unpinned::Default,
             Kind::HandOff => Unpinned::BattleNet,
         };
-        let builds: Vec<ProtonChoice> = std::iter::once(ProtonChoice(None, unpinned))
-            .chain(
-                self.setup
-                    .iter()
-                    .flat_map(|s| s.installed.iter())
-                    .map(|build| ProtonChoice(Some(build.version.clone()), unpinned)),
-            )
-            .collect();
         let pin = self.config.product(code).and_then(|p| p.profile.proton_ge_version.clone());
         let for_code = code.clone();
 
@@ -545,15 +505,9 @@ impl Lightforge {
             "Proton version",
             "The build this game starts with.",
             None,
-            self.picker(
-                "game settings proton".to_owned(),
-                builds,
-                Some(ProtonChoice(pin, unpinned)),
-                "",
-                move |choice| Message::PinProductProton(for_code.clone(), choice),
-                Length::Fixed(260.0),
-                theme::BODY,
-            ),
+            self.proton_picker("game settings proton".to_owned(), unpinned, pin, move |choice| {
+                Message::PinProductProton(for_code.clone(), choice)
+            }),
         )])
     }
 

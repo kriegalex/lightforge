@@ -546,7 +546,7 @@ impl Product {
 
 /// Everything the user can configure per product.
 ///
-/// `None` on an override means the product's stock behaviour.
+/// `None` on a field means the app-wide default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProductProfile {
@@ -556,10 +556,6 @@ pub struct ProductProfile {
     /// Id of the storage library this product is in; `None` until the install
     /// is queued, meaning the default.
     pub library: Option<String>,
-    /// Contents written to the product's `realmlist`/portal config, if set.
-    pub realmlist_override: Option<String>,
-    /// CDN/patch endpoint override used by the downloader, if set.
-    pub cdn_override: Option<String>,
     /// Launch settings for this product: wrappers and environment.
     pub tweaks: crate::tweaks::Tweaks,
     /// Steam-style launch options, `%command%` where the game goes; see
@@ -570,14 +566,9 @@ pub struct ProductProfile {
     /// [`crate::multibox::MAX_CLIENTS`]. `None` is off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multibox: Option<u8>,
-    /// Optional content opted in to, by tag name, e.g. `HighRes`.
-    pub optional_content: Vec<String>,
-    /// What the last plan said this product offers: a cache, not a setting.
-    pub optional_available: Vec<String>,
     /// The language this product is installed in, e.g. `deDE`. `None` follows
     /// [`crate::config::Config::locale`], the one chosen at setup.
     pub locale: Option<String>,
-    pub prefix_state: PrefixState,
     /// The folder the game was installed into and its binary, as its product
     /// config named them: a record of the install, not a setting.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -586,58 +577,14 @@ pub struct ProductProfile {
     pub executable: Option<String>,
 }
 
-/// The optional downloads Lightforge offers to switch on.
-///
-/// What is *shown*, not what is gated: every optional tag stays off unless
-/// opted in. `Alternate` and `Talebound` get no switch.
-pub const OFFERED_OPTIONAL: &[&str] = &[HIGH_RES];
-
-/// The high-resolution texture pack's manifest tag.
+/// The high-resolution texture pack's manifest tag. The launcher no longer
+/// fetches it, only finds and deletes what earlier builds did: of the WoW
+/// product configs only `wow_classic`'s `install_packages` offers it.
 pub const HIGH_RES: &str = "HighRes";
-
-/// The tags in `tags` that [`OFFERED_OPTIONAL`] names. An opt-in to anything
-/// else, from before that list existed, is ignored, not fetched behind a
-/// switch the user can no longer see.
-pub fn offered_only(tags: &[String]) -> Vec<String> {
-    tags.iter().filter(|tag| OFFERED_OPTIONAL.contains(&tag.as_str())).cloned().collect()
-}
-
-/// Lifecycle of a product's Wine/Proton prefix.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PrefixState {
-    /// No prefix has been created yet.
-    #[default]
-    Absent,
-    /// `wineboot -u` ran but automated setup hasn't finished.
-    Provisioning,
-    /// Prefix is set up and usable.
-    Ready,
-    /// Setup failed or the prefix was detected as broken; needs recreation.
-    Broken,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ProductError {
-    #[error("no product configured with code `{0}`")]
-    Unknown(ProductCode),
-
-    #[error("a product with code `{0}` already exists")]
-    Duplicate(ProductCode),
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_offered_optional_content_is_shown_or_fetched() {
-        let tags = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-        // What the Forever beta's manifest carries.
-        assert_eq!(offered_only(&tags(&["Alternate", "HighRes", "Talebound"])), tags(&["HighRes"]));
-        // A stale opt-in from before the list existed is dropped, not fetched.
-        assert!(offered_only(&tags(&["Talebound"])).is_empty());
-    }
 
     #[test]
     fn a_code_is_well_formed_only_as_a_plain_folder_name() {

@@ -1,11 +1,12 @@
 # The Lightforge CLI
 
-Everything the launcher does, without the launcher — and a fair amount it
+Everything the launcher does, without the launcher, and a fair amount it
 doesn't do at all, because this is also the tool the GUI was debugged with.
 
-**`lightforge --help` lists every command**, and `lightforge <command> --help`
-explains one of them in full. That is the authority; this page is the same
-text, laid out so you can read it in one go.
+**`lightforge --help` lists the everyday commands**, and
+`lightforge <command> --help` explains one of them in full. That is the
+authority; this page is the same text, laid out so you can read it in one go.
+Maintenance and debugging commands are left out of `--help`, and of this page.
 
 ```console
 $ lightforge --help
@@ -18,10 +19,10 @@ One option applies everywhere:
 ```
 
 Most commands take `--product <CODE>` (`wow`, `wow_classic_era`,
-`wow_classic`, …) and default to `wow`. Anything taking a path defaults to the
-install your config points at, so you rarely have to pass one.
+`wow_classic`, …) and default to `wow`. Most commands that take a path default
+to the install your config points at, so you rarely have to pass one.
 
-> Generated from the binary — run `make cli-doc` after changing a command.
+> Generated from the binary: run `make cli-doc` after changing a command.
 
 - [Everyday](#everyday)
 - [Setup, Proton and the prefix](#setup-proton-and-the-prefix)
@@ -79,7 +80,7 @@ Usage: lightforge status [OPTIONS]
 Options:
       --product <PRODUCT>  Product code, e.g. `wow` or `wow_classic_era` [default: wow]
       --root <ROOT>        Override the Blizzard root (default: ~/Games/Blizzard)
-      --region <REGION>    [default: eu]
+      --region <REGION>    Blizzard region. Default: the one the game logs into, else `region` in config.toml
       --offline            Skip the version service and report what the disk alone implies
   -h, --help               Print help
 ```
@@ -97,7 +98,7 @@ Arguments:
 Options:
       --product <PRODUCT>  Product code, e.g. `wow` [default: wow]
       --root <ROOT>        Override the Blizzard root (default: ~/Games/Blizzard)
-      --region <REGION>    Blizzard region to ask [default: eu]
+      --region <REGION>    Blizzard region. Default: the one the game logs into, else `region` in config.toml
   -h, --help               Print help
 ```
 
@@ -106,7 +107,7 @@ Options:
 ```text
 Launch the game directly under Proton, the `[ PLAY ]` path.
 
-Runs pre-flight first, then starts the game as PLAY does: from its own library, under its Proton pin and Game Settings. Battle.net is not involved. With `update_on_play = true` in the config, the game and the addons that update themselves are brought up to date first.
+Runs pre-flight first, then starts the game as PLAY does: from its own library, under its Proton pin and Game Settings. Battle.net is not involved. With `update_on_play = true` in the config (Settings › Downloads), the game and the addons that update themselves are brought up to date first.
 
 Usage: lightforge play [OPTIONS]
 
@@ -307,10 +308,10 @@ Options:
 ```text
 Download a product from Blizzard's CDN into a CASC store
 
-Usage: lightforge download [OPTIONS] <DEST>
+Usage: lightforge download [OPTIONS] [DEST]
 
 Arguments:
-  <DEST>  Install root to build. Created if absent
+  [DEST]  Install root to build. Created if absent. Default: the game's own install, which is then registered with Battle.net as the GUI does
 
 Options:
       --product <PRODUCT>
@@ -318,9 +319,9 @@ Options:
       --root <ROOT>
           Override the Blizzard root (default: ~/Games/Blizzard)
       --region <REGION>
-          [default: eu]
+          Blizzard region. Default: the one the game logs into, else `region` in config.toml
       --locale <LOCALE>
-          Locale to install, e.g. `enUS` [default: enUS]
+          Locale to install, e.g. `enUS`. Default: the game's in config.toml
       --flavor <FLAVOR>
           Flavor directory the install files go in. Default: the one the product config names, e.g. `_forever_` for `wowf`
       --dry-run
@@ -655,7 +656,7 @@ Usage: lightforge products [OPTIONS]
 
 Options:
       --region <REGION>
-          [default: eu]
+          Blizzard region. Default: `region` in config.toml
 
       --root <ROOT>
           Override the Blizzard root (default: ~/Games/Blizzard)

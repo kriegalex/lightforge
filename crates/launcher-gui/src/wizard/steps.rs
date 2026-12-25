@@ -1,6 +1,7 @@
 //! The body of each step.
 
 use super::view::{mark, note};
+use crate::widgets::{hairline, BROWSE_MARK};
 use super::*;
 // Named, not globbed: std's own `column!` would otherwise win the glob.
 use iced::widget::column;
@@ -125,8 +126,8 @@ pub(super) fn place<'a>(app: &'a Lightforge, wizard: &'a Wizard) -> Element<'a, 
 
     let mut drives = column![muted("Drives for games".to_owned(), theme::LABEL)].spacing(theme::SM);
     for library in &app.config.libraries {
-        let free = match library.disk() {
-            Some(disk) => format!("{} free", size_of(disk.free)),
+        let free = match app.drive_free.get(&library.id) {
+            Some(free) => format!("{} free", size_of(*free)),
             None => "not mounted".to_owned(),
         };
         let mut facts = column![text(library.label.clone()).size(theme::BODY)].spacing(theme::XS);
@@ -193,7 +194,8 @@ pub(super) fn place<'a>(app: &'a Lightforge, wizard: &'a Wizard) -> Element<'a, 
     }
     body = body.extend(
         app.hint(
-            "Adding a drive creates a Lightforge folder on it. Nothing is moved, and removing              a drive again deletes nothing.",
+            "Adding a drive creates a Lightforge folder on it. Nothing is moved, and removing \
+             a drive again deletes nothing.",
         )
         .map(Element::from),
     );
@@ -207,7 +209,7 @@ pub(super) fn found<'a>(app: &'a Lightforge, wizard: &'a Wizard) -> Element<'a, 
         body = body.push(text("Looking through the Wine prefixes on this machine…").size(theme::BODY));
         body = body.extend(
             app.hint(
-                "Only where a Battle.net prefix is normally kept — Lutris, Bottles, Heroic, \
+                "Only where a Battle.net prefix is normally kept: Lutris, Bottles, Heroic, \
                  Faugus, Steam and ~/.wine. Nothing leaves this machine.",
             )
             .map(Element::from),
@@ -235,7 +237,7 @@ pub(super) fn found<'a>(app: &'a Lightforge, wizard: &'a Wizard) -> Element<'a, 
         let (name, detail) = match &row.kind {
             RowKind::Wow(install) => (
                 format!(
-                    "World of Warcraft — {}",
+                    "World of Warcraft: {}",
                     install
                         .products
                         .iter()
@@ -274,7 +276,7 @@ pub(super) fn found<'a>(app: &'a Lightforge, wizard: &'a Wizard) -> Element<'a, 
         if matches!(row.kind, RowKind::Game(_)) {
             facts = facts.extend(
                 app.hint(
-                    "Battle.net's to update, not Lightforge's — ours is pointed at it where it \
+                    "Battle.net's to update, not Lightforge's; ours is pointed at it where it \
                      is.",
                 )
                 .map(Element::from),
@@ -357,7 +359,7 @@ pub(super) fn install<'a>(app: &'a Lightforge, wizard: &'a Wizard) -> Element<'a
     ));
     if !wizard.battle_net {
         body = body.push(muted(
-            "Important! Only World of Warcraft games will work for now. You can install \
+            "Without it, only World of Warcraft games will work for now. You can install \
              Battle.net at any time later in the Settings menu."
                 .to_owned(),
             theme::CAPTION,
@@ -384,10 +386,10 @@ pub(super) fn games<'a>(app: &'a Lightforge) -> Element<'a, Message> {
         let mark: Element<Message> = match app.tile_art(&entry.line) {
             Some(mark) => image(mark.handle.clone())
                 .content_fit(ContentFit::Contain)
-                .width(Length::Fixed(28.0))
-                .height(Length::Fixed(28.0))
+                .width(Length::Fixed(BROWSE_MARK))
+                .height(Length::Fixed(BROWSE_MARK))
                 .into(),
-            None => Space::new().width(Length::Fixed(28.0)).into(),
+            None => Space::new().width(Length::Fixed(BROWSE_MARK)).into(),
         };
         let mut facts = column![text(entry.label.clone()).size(theme::BODY)];
         if app.installed_versions.contains_key(entry.code.as_str()) {
@@ -396,7 +398,7 @@ pub(super) fn games<'a>(app: &'a Lightforge) -> Element<'a, Message> {
         let key = format!("game {}", entry.code.as_str());
         let action: Element<Message> = match tracked(&entry.code) {
             true => secondary("Remove", Message::RemoveProduct(entry.code.clone()))
-                .keyed(key, app.choices.len() > 1),
+                .keyed(key, app.leaves_a_game(&entry.code)),
             false => secondary("Add", Message::AddProduct(entry.code.clone())).keyed(key, true),
         };
         container(
@@ -509,9 +511,7 @@ pub(super) fn done<'a>(app: &'a Lightforge, wizard: &'a Wizard) -> Element<'a, M
 
     // Asked once, here, below the help links.
     body = body.push(
-        container(Space::new().height(Length::Fixed(1.0)))
-            .width(Length::Fill)
-            .style(theme::divider),
+        hairline(),
     );
     body = body.push(
         container(

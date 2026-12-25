@@ -79,7 +79,7 @@ pub struct Config {
     pub minimize_on_launch: bool,
     /// Whether `lightforge play` first updates the game and the addons that
     /// update themselves, for a script or shortcut nobody watches. Off by
-    /// default; config only, the GUI has its Update button.
+    /// default; Settings › Downloads shows it, PLAY in the GUI is unaffected.
     #[serde(default)]
     pub update_on_play: bool,
     /// Whether Battle.net comes up minimized for a hand-off. On by default,
@@ -121,6 +121,10 @@ pub struct Config {
     /// hand-off titles. Reversible from Settings.
     #[serde(default)]
     pub battle_net_declined: bool,
+    /// Whether the startup note about unfinished setup is off for good
+    /// (GitHub #38). Settings › General turns it back on.
+    #[serde(default)]
+    pub setup_notice_muted: bool,
     /// What a SteamOS machine is used as, asked during setup: nothing on the
     /// machine tells a Deck from a desktop. `None` elsewhere.
     #[serde(default)]
@@ -202,6 +206,7 @@ impl Default for Config {
             locale: default_locale(),
             setup_complete: false,
             battle_net_declined: false,
+            setup_notice_muted: false,
             steamos_use: None,
             patch_notes_muted: false,
             patch_notes_seen: None,
@@ -247,7 +252,7 @@ impl Config {
         }
     }
 
-    pub fn from_toml(s: &str) -> Result<Self, ConfigError> {
+    fn from_toml(s: &str) -> Result<Self, ConfigError> {
         let mut config: Self = toml::from_str(s).map_err(ConfigError::Deserialize)?;
         // Skipped: one bad hand-typed code must not cost every setting.
         config.products.retain(|p| {
@@ -304,16 +309,6 @@ impl Config {
             }
         }
         self.locale = locale.to_owned();
-    }
-
-    /// Add a product, rejecting a duplicate code.
-    #[cfg(test)]
-    pub fn add_product(&mut self, product: Product) -> Result<(), crate::product::ProductError> {
-        if self.product(&product.code).is_some() {
-            return Err(crate::product::ProductError::Duplicate(product.code));
-        }
-        self.products.push(product);
-        Ok(())
     }
 
     /// Record that the prefix is now at `compat_data`.
@@ -383,6 +378,23 @@ impl Config {
         main.probe();
         self.libraries = vec![main];
         Ok(true)
+    }
+
+    /// Mark claimed every library whose marker names it, returning whether
+    /// anything changed and the config needs saving.
+    ///
+    /// Setup claims a first run's library through the layout, which leaves
+    /// the config's copy unclaimed; an unclaimed library on an unmounted
+    /// drive reads as new, and would be claimed again on the bare mount point.
+    pub fn settle_claims(&mut self) -> bool {
+        let mut changed = false;
+        for library in &mut self.libraries {
+            if !library.claimed && library.state() == crate::library::State::Ready {
+                library.claimed = true;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// The library a product is in, or would be installed into.
@@ -529,6 +541,20 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> ConfigError + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_claimed_on_disk_is_claimed_in_the_config_and_reads_missing_once_unmounted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::with_default_products();
+        config.libraries = vec![crate::library::Library::on_partition(dir.path(), "data", None)];
+        // What setup does, through the layout's copy.
+        config.libraries[0].clone().claim().unwrap();
+
+        assert!(config.settle_claims());
+        assert!(!config.settle_claims(), "once");
+        std::fs::remove_file(config.libraries[0].marker()).unwrap();
+        assert_eq!(config.libraries[0].state(), crate::library::State::Missing);
+    }
 
     #[test]
     fn an_empty_file_is_an_error_not_the_defaults() {
@@ -740,15 +766,6 @@ mod tests {
 
         assert_eq!(config.effective_proton(&ProductCode::Classic), Some("GE-Proton8-32"));
         assert_eq!(config.effective_proton(&ProductCode::Retail), Some("GE-Proton9-20"));
-    }
-
-    #[test]
-    fn overrides_do_not_leak_between_products() {
-        let mut config = Config::with_default_products();
-        config.product_mut(&ProductCode::Ptr).unwrap().profile.realmlist_override =
-            Some("set realmlist test.example".into());
-
-        assert!(config.product(&ProductCode::Retail).unwrap().profile.realmlist_override.is_none());
     }
 
     #[test]
@@ -976,17 +993,10 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_product_codes_are_rejected() {
-        let mut config = Config::with_default_products();
-        let dup = Product::new(ProductCode::Retail, "Another Retail");
-        assert!(matches!(config.add_product(dup), Err(crate::product::ProductError::Duplicate(_))));
-    }
-
-    #[test]
     fn custom_products_survive_a_round_trip() {
         let mut config = Config::default();
         let code = ProductCode::Custom("custom_wow".into());
-        config.add_product(Product::new(code.clone(), "Custom")).unwrap();
+        config.products.push(Product::new(code.clone(), "Custom"));
 
         let parsed = Config::from_toml(&config.to_toml().unwrap()).unwrap();
         assert_eq!(parsed.product(&code).unwrap().display_name, "Custom");

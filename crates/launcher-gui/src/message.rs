@@ -4,7 +4,8 @@ use crate::*;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
-    Refreshed(ProductCode, Box<Refreshed>),
+    /// The product, which [`Lightforge::reload`] this answers, and the answer.
+    Refreshed(ProductCode, u64, Box<Refreshed>),
     Themed(ProductCode, Box<tasks::Themed>),
     /// Open the Battle.net client on its own, the other-titles path.
     OpenBattleNet,
@@ -249,6 +250,8 @@ pub(crate) enum Message {
     ReportContact(String),
     /// What the report is about, which also decides what a bug carries.
     ReportCategory(report::Category),
+    /// What the picked category attaches, read off disk.
+    ReportAttached(report::Category, String),
     ReportSend,
     /// Whether it actually left the machine.
     ReportSent(bool),
@@ -264,9 +267,8 @@ pub(crate) enum Message {
     Tweak(Scope, Tweak, bool),
     /// The environment-variable editor was typed in.
     EnvEdit(Scope, iced::widget::text_editor::Action),
-    /// Typing in the env editor or the launch options paused; the number says
-    /// after which edit.
-    EnvSettled(u64),
+    /// Typing in a setting paused; the number says after which edit.
+    TypingPaused(u64),
     /// The launch options in Game Settings were typed in.
     LaunchOptionsTyped(String),
     /// Typing in the folder to move the Wine prefix to.
@@ -303,19 +305,18 @@ pub(crate) enum Message {
     ClearShaderCache,
     /// `true` when there was a cache to delete.
     ShaderCacheCleared(Result<bool, String>),
-    /// Opt in or out of one optional download, by manifest tag name. On starts
-    /// the download; off asks whether to delete what it fetched.
-    OptionalContent(String, bool),
-    /// What the open Game Settings product's optional download weighs.
-    OptionalSized(ProductCode, Box<Result<lightforge_core::tact::install::Offerings, String>>),
+    /// How much of the texture pack the open Game Settings product has on disk.
+    TexturesFound(ProductCode, Box<Result<lightforge_core::tact::install::Offerings, String>>),
+    /// Work out what deleting the texture pack would free, then ask.
+    DeleteTextures,
     /// What deleting an optional download's files would free.
-    OptionalPlanned(Result<Box<lightforge_core::tact::reclaim::Reclaim>, String>),
+    OptionalPlanned(ProductCode, Result<Box<lightforge_core::tact::reclaim::Reclaim>, String>),
     /// Leave the files an option fetched where they are.
     KeepOptional,
     /// Delete the files the question was asked about.
     RemoveOptional,
     /// The deletion finished, with the bytes it freed.
-    OptionalRemoved(Result<u64, Problem>),
+    OptionalRemoved(ProductCode, Result<u64, Problem>),
     /// The cog beside the primary button.
     ToggleGear,
     /// The cog's "Show in Explorer": the game's folder in the file manager.
@@ -364,6 +365,8 @@ pub(crate) enum Message {
     /// The start-up note that setup is not finished: open Setup, or close it.
     SetupNoticeOpen,
     SetupNoticeClose,
+    /// The note's "Ignore" (false) and its switch in Settings › General.
+    ShowSetupNotice(bool),
     RunSetup,
     /// The first-run wizard; see [`wizard`].
     Wizard(wizard::Msg),
@@ -387,6 +390,8 @@ pub(crate) enum Message {
     DownloadLimitChanged(String),
     /// The pause-while-playing switch was flipped.
     PauseWhilePlaying(bool),
+    /// Whether `lightforge play` updates the game and its addons first.
+    UpdateOnPlay(bool),
     /// The setup language, from Settings: what new games download in.
     GameLanguage(String),
     /// Whether the launcher gets out of the way once a game is up.
@@ -444,7 +449,6 @@ pub(crate) enum Message {
     ProtonSizes(Vec<(PathBuf, u64)>),
     StorageMeasured(Box<storage::Report>),
     InstallOffered(ProductCode, Box<Result<Offerings, String>>),
-    InstallHighRes(bool),
     InstallTarget(usize),
     InstallCancel,
     InstallStart,
@@ -500,9 +504,9 @@ pub(crate) enum Message {
     ExportAddons,
     /// Put the built token on the clipboard.
     CopyExport,
-    /// Typing in the export box. Kept so the field can be selected and copied
-    /// from; the token is rebuilt by Export, never by editing.
-    ExportEdited(String),
+    /// Typing in the export box, which changes nothing. The field takes input
+    /// so it can be selected and copied from; only Export makes the token.
+    ExportEdited,
     /// Show the product's AddOns folder in the file manager.
     OpenAddonsDir,
     AddonRemoved(Result<Vec<String>, String>),
@@ -545,7 +549,7 @@ pub(crate) enum Message {
     /// Something pressed in Game Settings that belongs to the page behind
     /// it: the popup closes, then the message runs as if sent from there.
     FromGameSettings(Box<Message>),
-    BackupsListed(Result<Vec<lightforge_core::backup::Backup>, String>),
+    BackupsListed(ProductCode, Result<Vec<lightforge_core::backup::Backup>, String>),
     BackupNow,
     AskRestore(PathBuf),
     /// Delete was pressed on a backup; it waits for its confirmation.
@@ -555,7 +559,7 @@ pub(crate) enum Message {
     /// Restore the asked-about backup: every account, or the one named.
     ConfirmRestore(Option<String>),
     ConfirmDeleteBackup,
-    BackupFinished(Result<String, String>),
+    BackupFinished(ProductCode, Result<String, String>),
     /// Open the detail view for one addon: provider, id, name, and the build
     /// whose changelog to show (the newest when `None`).
     ShowAddonDetail(String, String, String, Option<String>),
@@ -575,14 +579,13 @@ pub(crate) enum Message {
     AddonManager(bool),
     /// Whether addons update themselves unless they say otherwise.
     AddonAutoUpdateDefault(bool),
-    /// `None` when there was nothing to update.
-    AutoUpdateFinished(Result<Option<Box<lightforge_core::addons::Report>>, Problem>),
+    AutoUpdateFinished(ProductCode, Result<addonwork::AutoPass, Problem>),
     SettingsTab(SettingsTab),
     SearchChanged(String),
     /// Search Browse for an addon by name: a missing dependency.
     FindAddon(String),
     RunSearch,
-    SearchDone(Box<addonwork::SearchOutcome>),
+    SearchDone(ProductCode, Box<addonwork::SearchOutcome>),
     InstallAddon(String, String),
     CheckAddonUpdates,
     AddonUpdatesChecked(ProductCode, Result<Vec<lightforge_core::addons::manage::UpdateStatus>, String>),
@@ -692,7 +695,7 @@ impl std::fmt::Display for BranchChoice {
         match self.configured {
             true => f.write_str(name),
             // In words: pick_list cannot style one entry.
-            false => write!(f, "{name} — add"),
+            false => write!(f, "{name}: add"),
         }
     }
 }

@@ -182,10 +182,6 @@ impl Lightforge {
     /// using the prefix or writing the game files. A download counts: Agent
     /// rewrites `product.db` from memory, over the record the install leaves.
     pub(crate) fn client_may_return(&self) -> bool {
-        let removing_textures = self
-            .game_settings
-            .as_ref()
-            .is_some_and(|settings| matches!(settings.textures, TexturesStep::Removing));
         self.config.battle_net_in_background
             && !self.client_up
             && self.client_phase == ClientPhase::Settled
@@ -194,7 +190,6 @@ impl Lightforge {
             && self.client_update.is_none()
             && !self.in_play()
             && self.store_writer().is_none()
-            && !removing_textures
     }
 
     /// The setting was switched off: a client nobody is using goes with it.
@@ -258,19 +253,9 @@ impl Lightforge {
             self.pump(),
             self.check_client(),
             self.reload(self.selected.code.clone()),
-            Task::perform(
-                tasks::game_families(
-                    self.layout.clone(),
-                    self.config.prefix_user.clone(),
-                    self.config.region,
-                ),
-                |families| Message::FamiliesRead(Box::new(families)),
-            ),
+            self.read_families(),
             // And what it installed: only Agent's registry knows.
-            Task::perform(
-                tasks::installed_versions(self.layout.clone()),
-                Message::InstalledVersions,
-            ),
+            self.read_installed_versions(),
         ])
     }
 
@@ -326,14 +311,14 @@ impl Lightforge {
             let (tx, _rx) = tokio::sync::watch::channel(addonwork::Progress::default());
             return Task::perform(
                 addonwork::auto_update(
-                    self.http.clone(),
+                    self.addon_remote(),
                     self.layout.clone(),
-                    code,
+                    code.clone(),
                     self.config.addon_channel,
                     self.config.addon_auto_update,
                     tx,
                 ),
-                |result| Message::AutoUpdateFinished(result.map(|r| r.map(Box::new))),
+                move |result| Message::AutoUpdateFinished(code.clone(), result),
             );
         }
 
@@ -357,15 +342,10 @@ impl Lightforge {
                 self.resume_after_play.push(code);
             }
         }
+        // Cleared under whichever build is about to run in the prefix.
+        let runs = self.runs_for(what, &code);
         Task::perform(
-            tasks::preflight(
-                self.config.clone(),
-                self.layout.clone(),
-                code,
-                self.downloads.clone(),
-                // Cleared under whichever build is about to run in the prefix.
-                Self::runs_for(what),
-            ),
+            tasks::preflight(self.config.clone(), self.layout.clone(), code, self.downloads.clone(), runs),
             move |result| Message::PreflightDone(what, result),
         )
     }
@@ -382,13 +362,14 @@ impl Lightforge {
         match what {
             Launch::Game => {
                 let slot = self.free_slot(&code);
+                let runs = self.runs_for(what, &code);
                 self.status = match slot {
                     1 => "starting the game…".to_owned(),
                     n => format!("starting client {n}…"),
                 };
                 Task::batch([
                     Task::perform(
-                        tasks::start_game(self.config.clone(), self.layout.clone(), code.clone(), slot, (cleared, self.downloads.clone())),
+                        tasks::start_game(self.config.clone(), self.layout.clone(), code.clone(), slot, runs, (cleared, self.downloads.clone())),
                         Message::GameStarted,
                     ),
                     self.minimize_if_asked(),
@@ -444,7 +425,7 @@ impl Lightforge {
     pub(crate) fn downgrade_ahead(&self, what: Launch, code: &ProductCode) -> Option<DowngradeDialog> {
         use lightforge_core::proton::PrefixFit;
 
-        let runs = Self::runs_for(what);
+        let runs = self.runs_for(what, code);
         let (pick, fit) = tasks::prefix_fit(&self.config, &self.layout, code, runs);
         let (pick, built_by) = match (pick, fit) {
             (Some(pick), PrefixFit::Older { built_by }) => (pick, built_by),
@@ -462,10 +443,11 @@ impl Lightforge {
         })
     }
 
-    /// Which workload an intent runs as, the game itself, or the client
-    /// acting for it.
-    pub(crate) fn runs_for(what: Launch) -> tasks::Runs {
+    /// Which workload an intent runs as: the game itself, beside a client of
+    /// it already up, or the client acting for it.
+    pub(crate) fn runs_for(&self, what: Launch, code: &ProductCode) -> tasks::Runs {
         match what {
+            Launch::Game if self.session(code).is_some() => tasks::Runs::Beside,
             Launch::Game => tasks::Runs::Game,
             Launch::BattleNet | Launch::Client | Launch::Install => tasks::Runs::BattleNet,
         }
@@ -502,6 +484,13 @@ impl Lightforge {
 
     /// Whether Lightforge installs this product or hands it to Battle.net.
     ///
+    /// Whether removing `code`'s line leaves a game in the header: Remove takes
+    /// the whole line, and with nothing tracked there is no way back.
+    pub(crate) fn leaves_a_game(&self, code: &ProductCode) -> bool {
+        let line = self.catalog.line_of(code);
+        self.choices.iter().any(|c| self.catalog.line_of(&c.code) != line)
+    }
+
     /// The catalog's answer where it has one, the code's shape otherwise, so a
     /// product added before the manifest was read is still classified.
     pub(crate) fn kind_of(&self, code: &ProductCode) -> Kind {
@@ -562,6 +551,8 @@ impl Lightforge {
             Some("removing the cancelled download")
         } else if self.moving.is_some() {
             Some("moving a game")
+        } else if self.removing_textures.is_some() {
+            Some("deleting the textures")
         } else {
             None
         }
@@ -584,7 +575,7 @@ impl Lightforge {
     /// Open the install dialog and start pricing the build.
     pub(crate) fn open_install(&mut self) -> Task<Message> {
         let code = self.selected.code.clone();
-        let targets = self.install_targets(&code);
+        let targets = self.install_targets();
         // Opens on the product's own drive, else the default.
         let assigned = self
             .config
@@ -597,17 +588,15 @@ impl Lightforge {
             code: code.clone(),
             label: self.selected.label.clone(),
             stage: DialogStage::Calculating,
-            high_res: self.opted_optional(&code).iter().any(|t| t == HIGH_RES),
             targets,
             chosen,
         });
-        // Priced without opt-ins, against the existing store.
+        // Priced against the existing store.
         Task::perform(
             tasks::offerings(
                 self.http.clone(),
                 code.clone(),
                 self.build_region(&code),
-                Vec::new(),
                 Some(self.layout.wow_install(&code)),
             ),
             move |result| Message::InstallOffered(code.clone(), Box::new(result)),
@@ -631,18 +620,12 @@ impl Lightforge {
                 return Task::none();
             }
         }
-        if let DialogStage::Ready(offerings) = &dialog.stage {
-            let offered = offerings.optional_bytes.iter().any(|(t, b)| t == HIGH_RES && *b > 0);
-            if offered {
-                self.set_optional(&dialog.code, HIGH_RES, dialog.high_res);
-            }
-        }
         self.install_dialog = None;
         self.enqueue()
     }
 
     /// Every drive this product could be installed to, main first.
-    pub(crate) fn install_targets(&self, code: &ProductCode) -> Vec<InstallTarget> {
+    pub(crate) fn install_targets(&self) -> Vec<InstallTarget> {
         let mut targets: Vec<InstallTarget> = self
             .config
             .libraries
@@ -661,7 +644,6 @@ impl Lightforge {
             let first = targets.remove(main);
             targets.insert(0, first);
         }
-        let _ = code;
         targets
     }
 

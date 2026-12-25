@@ -31,6 +31,7 @@ use lightforge_core::tweaks::HostTools;
 
 use crate::art::Art;
 
+mod attachment;
 mod branding;
 mod catalog;
 mod transfer;
@@ -43,6 +44,7 @@ mod companions;
 mod client;
 pub(crate) mod upgrade;
 
+pub(crate) use attachment::*;
 pub(crate) use branding::*;
 pub(crate) use catalog::*;
 pub(crate) use transfer::*;
@@ -213,16 +215,29 @@ pub enum Runs {
     Game,
     /// Battle.net or Agent, starting something for this product.
     BattleNet,
+    /// Another client of a game already up: the game's own settings under
+    /// whichever build serves the prefix. In Seamless mode the first client
+    /// came through Battle.net, under its pin, not the game's.
+    Beside,
 }
 
 impl Runs {
     /// The build this workload resolves to for `code`.
-    fn pin<'a>(self, config: &'a Config, code: &ProductCode) -> Option<&'a str> {
+    fn pin(self, config: &Config, layout: &Layout, code: &ProductCode) -> Option<String> {
         match self {
-            Self::Game => config.effective_proton(code),
-            Self::BattleNet => config.handoff_proton(code),
+            Self::Game => config.effective_proton(code).map(str::to_owned),
+            Self::BattleNet => config.handoff_proton(code).map(str::to_owned),
+            Self::Beside => serving_proton(layout).or_else(|| Self::Game.pin(config, layout, code)),
         }
     }
+}
+
+/// The version of the build serving the prefix, if anything runs there.
+fn serving_proton(layout: &Layout) -> Option<String> {
+    let dirs = AppDirs::discover().ok()?;
+    let steam = lightforge_core::steam::SteamRoot::discover();
+    let builds = lightforge_core::proton::discover_all(steam.as_ref(), &dirs.proton_dir());
+    lightforge_core::preflight::serving_build(&builds, layout).map(|build| build.version.clone())
 }
 
 /// The build a launch would use, and how it sits against the prefix.
@@ -244,7 +259,7 @@ pub fn prefix_fit(
     };
     let steam = lightforge_core::steam::SteamRoot::discover();
     let builds = proton::discover_all(steam.as_ref(), &dirs.proton_dir());
-    let Some(build) = proton::select(&builds, runs.pin(config, code)) else {
+    let Some(build) = proton::select(&builds, runs.pin(config, layout, code).as_deref()) else {
         return (None, proton::PrefixFit::Unknown);
     };
     let built_by = proton::prefix_build(&layout.compat_data());
@@ -266,10 +281,11 @@ fn runner_for(
     // them inherit. See `Config::battle_net_tweaks` for why that cannot be
     // per-game.
     let tweaks = match runs {
-        Runs::Game => config.product(code).map(|p| p.profile.tweaks.clone()).unwrap_or_default(),
+        Runs::Game | Runs::Beside => config.product(code).map(|p| p.profile.tweaks.clone()).unwrap_or_default(),
         Runs::BattleNet => config.battle_net_tweaks.clone(),
     };
-    lightforge_core::launch::runner(layout, &dirs, code, runs.pin(config, code), &tweaks, &HostTools::detect())
+    let pin = runs.pin(config, layout, code);
+    lightforge_core::launch::runner(layout, &dirs, code, pin.as_deref(), &tweaks, &HostTools::detect())
         .map(|(runner, _)| runner)
         .map_err(|e| chain(&e))
 }
@@ -302,16 +318,9 @@ fn in_battle_net_container(
 /// profile, and no per-product shader cache, since every game it goes on to
 /// start inherits this environment.
 fn lone_client_runner(config: &Config, layout: &Layout) -> Result<lightforge_core::prefix::ProtonRunner, String> {
-    use lightforge_core::prefix::ProtonRunner;
-    use lightforge_core::proton;
-
     let dirs = AppDirs::discover().map_err(|e| chain(&e))?;
-    let steam = lightforge_core::steam::SteamRoot::discover();
-    let builds = proton::discover_all(steam.as_ref(), &dirs.proton_dir());
-    let build = proton::select(&builds, config.battle_net_proton_version())
-        .ok_or_else(|| "no supported Proton-GE build installed".to_owned())?;
-    let mut runner =
-        ProtonRunner::new(build, layout, ProtonRunner::steam_client_path(steam.as_ref(), &dirs));
+    let (mut runner, _) = lightforge_core::launch::prefix_runner(layout, &dirs, config.battle_net_proton_version())
+        .map_err(|e| chain(&e))?;
     for (key, value) in config.battle_net_tweaks.environment(&HostTools::detect()) {
         runner = runner.with_env(key, value);
     }

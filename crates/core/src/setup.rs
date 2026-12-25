@@ -257,7 +257,14 @@ pub async fn repair_battle_net(
     }
 
     let agent_dir = layout.agent_dir();
-    let games = std::fs::read(agent_dir.join("product.db")).map(|bytes| game_records(&bytes)).unwrap_or_default();
+    let registry = agent_dir.join("product.db");
+    let games = match std::fs::read(&registry) {
+        Ok(bytes) => game_records(&bytes),
+        // An Agent that never ran knows no games.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        // Going on would reinstall without them: every game would need a Locate.
+        Err(e) => return Err(io(&registry)(e)),
+    };
     let program_data = layout.drive_c().join("ProgramData");
     let program = [
         layout.battle_net_dir(),
@@ -482,17 +489,6 @@ pub enum SetupError {
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> SetupError + '_ {
     move |source| SetupError::Io { path: path.to_path_buf(), source }
-}
-
-
-/// Convenience for a caller that only wants to know whether to show setup.
-pub fn is_ready(layout: &Layout, dirs: &AppDirs, config: &Config) -> bool {
-    Status::inspect(layout, dirs, config).is_ready()
-}
-
-/// The directory a first run would install Proton into, for display.
-pub fn proton_dir(dirs: &AppDirs) -> PathBuf {
-    dirs.proton_dir()
 }
 
 #[cfg(test)]

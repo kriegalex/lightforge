@@ -143,17 +143,13 @@ Lightforge looks for them at startup and on the Storage page.
 
 ### The download is much bigger than I expected
 
-Some builds have optional content, usually high-resolution textures. On the
-Forever beta the texture pack alone is **37 GiB**.
+Some builds carry a high-resolution texture pack. On WoW Forever it is about
+**37 GiB**. Lightforge doesn't download it: Battle.net offers it for no WoW
+game but MoP Classic, so an install without it is what Battle.net gives you.
 
-Before an install or update, the Play panel lists what's included:
-*"includes optional content: …"*. The texture pack is a checkbox in the
-install dialog, with its size next to it, and afterwards a switch called
-**High-resolution textures** in **Game Settings › Graphics** (the cog next to
-PLAY). It's off unless you turn it on. Battle.net doesn't offer the pack: its
-Modify Installation for Forever lists languages only, and an update of the
-game from Battle.net deletes the textures. Turning the switch on starts the
-download; turning it off asks whether to delete the texture files as well.
+Versions up to 1.0.0-beta.14 had a switch for it. If you turned it on, part or
+all of the pack is still on disk, and **Game Settings › Graphics** (the cog
+next to PLAY) shows how much with a **Delete** button.
 
 ### The download is slower than my connection
 
@@ -177,6 +173,9 @@ one you moved by hand:
 ```bash
 lightforge product-db
 ```
+
+It is a maintenance command, so `lightforge --help` does not list it;
+`lightforge product-db --help` explains its options.
 
 ### Lightforge says the store needs a repair
 

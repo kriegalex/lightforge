@@ -1,6 +1,6 @@
 # Release builds, and the check that says whether one is shippable.
 #
-# Everyday work is plain `cargo build` / `cargo test` — this file is only for
+# Everyday work is plain `cargo build` / `cargo test`; this file is only for
 # producing a binary that runs on someone else's machine. See `Containerfile`
 # for why that needs a container at all.
 
@@ -49,7 +49,7 @@ GLIBC_MAX ?= 2.35
 
 BINARIES := lightforge lightforge-gui
 
-.PHONY: release image check-glibc clean-release cli-doc check-cli-doc \
+.PHONY: release gamelogin image check-glibc clean-release cli-doc check-cli-doc \
 	packages deb rpm tarball appimage installer checksums github-names check-binaries \
 	check-spec clean-packages install uninstall
 
@@ -64,12 +64,18 @@ release: image
 	@echo "Release binaries:"
 	@ls -lh $(foreach arch,$(ARCHES),$(addprefix $(OUT_$(arch))/,$(BINARIES))) | awk '{print "  " $$9 "  " $$5}'
 
+## The Windows program that signs a game in, beside the debug binaries, where
+## `lightforge play --signed-in` looks for it. No package carries it yet.
+gamelogin: image
+	$(IN_IMAGE) cargo build --release --locked --package lightforge-gamelogin --target x86_64-pc-windows-gnu
+	install -Dm644 target/container/x86_64-pc-windows-gnu/release/lightforge-gamelogin.exe target/debug/lightforge-gamelogin.exe
+
 image:
 	$(CONTAINER) build --build-arg RUST_IMAGE=$(RUST_IMAGE) --tag $(IMAGE) --file Containerfile .
 
 ## Fail if a binary demands a glibc newer than the floor.
 ##
-## The whole point of the container, asserted rather than assumed — a release
+## The whole point of the container, asserted rather than assumed: a release
 ## that quietly regains the host's glibc looks fine here and fails on a Deck.
 check-glibc: $(addprefix check-glibc-,$(ARCHES))
 
@@ -91,12 +97,12 @@ check-glibc-%:
 
 ## Regenerate docs/CLI.md from the binary's own --help.
 ##
-## The page is forty-four commands long; typing it by hand guarantees it is
-## wrong the first time a flag changes, and nobody finds out until a reader
-## follows it.
+## Typing the page by hand guarantees it is wrong the first time a flag
+## changes, and nobody finds out until a reader follows it. A debug build:
+## the help text is the same, and CI runs this on every push.
 cli-doc:
-	cargo build --release --bin lightforge
-	sh docs/gen-cli.sh
+	cargo build --locked --bin lightforge
+	sh docs/gen-cli.sh target/debug/lightforge
 
 ## Fail if docs/CLI.md is not what the current binary would produce.
 ##
@@ -104,7 +110,7 @@ cli-doc:
 ## somebody notices it was not run.
 check-cli-doc: cli-doc
 	@git diff --quiet -- docs/CLI.md \
-	  || { echo "docs/CLI.md is out of date — commit the regenerated page"; exit 1; }
+	  || { echo "docs/CLI.md is out of date: commit the regenerated page"; exit 1; }
 	@echo "ok   docs/CLI.md matches the binary"
 
 ## Install a source build the way a package would.
@@ -113,7 +119,7 @@ check-cli-doc: cli-doc
 ## binaries and nothing else, so without this there is no menu entry and no
 ## icon. `PREFIX=$$HOME/.local make install` needs no root.
 ##
-## The three packages do **not** call this — each of them lists the same files
+## The packages do **not** call this: each of them lists the same files
 ## in its own idiom, because that is what their tooling reads.
 install:
 	install -Dm755 target/release/lightforge-gui $(DESTDIR)$(PREFIX)/bin/lightforge-gui
@@ -143,10 +149,10 @@ uninstall:
 
 ## Everything a release page carries, from one `make release`.
 ##
-## The three package targets deliberately do **not** depend on `release`:
-## rebuilding 27 MB of GUI three times to produce three files from the same
-## two binaries is a minute nobody needs to spend. Run `make release` first —
-## each target checks the binaries are there.
+## The package targets deliberately do **not** depend on `release`:
+## rebuilding the GUI once per format to package the same two binaries is
+## time nobody needs to spend. Run `make release` first; each target checks
+## the binaries are there.
 packages: check-spec tarball appimage deb rpm installer checksums
 	@echo
 	@echo "Release artifacts in $(DIST):"
@@ -215,7 +221,7 @@ installer:
 	@cp packaging/installer/lightforge-installer.desktop $(DIST)/
 	@echo "ok   $(DIST)/lightforge-installer.desktop"
 
-## A .deb, written natively — no `dpkg` on this machine.
+## A .deb, written natively, no `dpkg` on this machine.
 ##
 ## `CARGO_TARGET_DIR` is what points the asset paths in the manifest at the
 ## container build; `--no-build` and `--no-strip` because `release` already
@@ -228,7 +234,7 @@ deb: check-binaries-x86_64
 	  --deb-version '$(PKGVER)-1' \
 	  --output $(DIST)/
 
-## An .rpm, written natively — no `rpmbuild` on this machine either.
+## An .rpm, written natively, no `rpmbuild` on this machine either.
 rpm: check-binaries-x86_64
 	@mkdir -p $(DIST)
 	cargo generate-rpm \
@@ -242,7 +248,7 @@ rpm: check-binaries-x86_64
 ##
 ## A release asset may not have a `~` in its name: GitHub rewrites it to `.`,
 ## so `lightforge_1.0.0~beta.1-1_amd64.deb` is downloaded as
-## `lightforge_1.0.0.beta.1-1_amd64.deb` — and a `SHA256SUMS` listing the name
+## `lightforge_1.0.0.beta.1-1_amd64.deb`, and a `SHA256SUMS` listing the name
 ## we built fails `sha256sum -c` for everyone. Renaming here means what is
 ## built is exactly what is published. Only the filename changes; the version
 ## *inside* the package is still `1.0.0~beta.1`, which is what `apt` and `dnf`
@@ -269,10 +275,10 @@ check-binaries: $(addprefix check-binaries-,$(ARCHES))
 ## and a first sign it starts at all.
 check-binaries-%:
 	@for bin in $(addprefix $(OUT_$*)/,$(BINARIES)); do \
-	  [ -f "$$bin" ] || { echo "missing $$bin — run \`make release\` first"; exit 1; }; \
+	  [ -f "$$bin" ] || { echo "missing $$bin: run \`make release\` first"; exit 1; }; \
 	  got=$$(timeout 60 $(RUN_$*) "$$bin" --version 2>/dev/null); \
 	  want="$$(basename "$$bin") $(VERSION)"; \
-	  [ "$$got" = "$$want" ] || { echo "$$bin reports '$$got', expected '$$want' — run \`make release\`"; exit 1; }; \
+	  [ "$$got" = "$$want" ] || { echo "$$bin reports '$$got', expected '$$want': run \`make release\`"; exit 1; }; \
 	done
 	@echo "ok   $* binaries are $(VERSION)"
 

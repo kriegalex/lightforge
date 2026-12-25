@@ -9,7 +9,9 @@ impl Lightforge {
     }
 
     /// Re-read the disk, the version service, and the theme for one product.
-    pub(crate) fn reload(&self, code: ProductCode) -> Task<Message> {
+    pub(crate) fn reload(&mut self, code: ProductCode) -> Task<Message> {
+        self.refreshes += 1;
+        let generation = self.refreshes;
         Task::batch([
             Task::perform(
                 tasks::refresh(
@@ -21,14 +23,14 @@ impl Lightforge {
                 ),
                 {
                     let code = code.clone();
-                    move |r| Message::Refreshed(code.clone(), Box::new(r))
+                    move |r| Message::Refreshed(code.clone(), generation, Box::new(r))
                 },
             ),
             // Fires first and usually lands first: it reads the cache and
             // nothing else, so the window opens themed instead of snapping
             // to art once the revalidation below comes back.
             Task::perform(
-                tasks::cached_theme(self.pipeline.clone(), self.product_codes(), code.clone()),
+                tasks::cached_theme(self.pipeline.clone(), self.product_codes(), code.clone(), self.icons.clone()),
                 {
                     let code = code.clone();
                     move |t| Message::CachedTheme(code.clone(), Box::new(t))
@@ -41,6 +43,7 @@ impl Lightforge {
                     self.manifest.clone(),
                     self.product_codes(),
                     code.clone(),
+                    self.icons.clone(),
                 ),
                 {
                     let code = code.clone();
@@ -85,7 +88,7 @@ impl Lightforge {
         };
         let caption = match p.damaged {
             0 => what,
-            n => format!("{what} — {n} damaged so far"),
+            n => format!("{what}: {n} damaged so far"),
         };
         left.push(progress_bar(0.0..=1.0, done).girth(6)).push(muted(caption, theme::CAPTION))
     }
@@ -150,6 +153,23 @@ impl Lightforge {
             return Task::none();
         }
         Task::future(tasks::notify(format!("{} {what}", self.label_of(code)), detail)).discard()
+    }
+
+    /// What a window close waits for: the store writers, and work on the
+    /// prefix itself, which a half-done move or installer would leave broken.
+    pub(crate) fn close_waits_for(&self) -> Option<&'static str> {
+        self.store_writer()
+            .or(self.prefix_moving.then_some("moving the Wine prefix"))
+            .or(self.setup_running.then_some("setup"))
+    }
+
+    /// Close the window a close request left waiting, once nothing it waits
+    /// for is left. Run after every message.
+    pub(crate) fn close_when_free(&mut self) -> Task<Message> {
+        match self.close_waits_for() {
+            None => self.closing.take().map_or_else(Task::none, iced::window::close),
+            Some(_) => Task::none(),
+        }
     }
 
     /// Whether addon work may start: not while the user's own runs, nor
@@ -231,9 +251,9 @@ impl Lightforge {
         started
     }
 
-    /// Do whatever was waiting for the store to be free: close the window,
-    /// remove a cancelled download's files, or start the first queued
-    /// transfer, in that order. Called whenever a writer finishes.
+    /// Do whatever was waiting for the store to be free: remove a cancelled
+    /// download's files, or start the first queued transfer, in that order.
+    /// Called whenever a writer finishes.
     ///
     /// One at a time: two downloads would split one connection and
     /// write into the same CASC store, making both slower and both ETAs
@@ -253,8 +273,9 @@ impl Lightforge {
         if self.store_writer().is_some() || self.deep_cancel.is_some() {
             return Task::none();
         }
-        if let Some(id) = self.closing.take() {
-            return iced::window::close(id);
+        // `close_when_free` closes the window; nothing new starts before it.
+        if self.closing.is_some() {
+            return Task::none();
         }
         if !self.delete_after_cancel.is_empty() {
             let code = self.delete_after_cancel.remove(0);
@@ -287,10 +308,8 @@ impl Lightforge {
                 self.layout.clone(),
                 code.clone(),
                 self.build_region(&code),
-                self.config.locale_for(&code).to_owned(),
-                self.config.download_limit_bytes(),
-                self.opted_optional(&code),
                 self.queue[next].pre_download,
+                self.download_limit.clone(),
                 cancel,
                 tx,
             ),
@@ -362,33 +381,6 @@ impl Lightforge {
             ),
             move |result| Message::CancelCleaned(code.clone(), result),
         )
-    }
-
-    /// The optional downloads a product is opted into, limited to the ones
-    /// Lightforge offers; see [`offered_only`].
-    pub(crate) fn opted_optional(&self, code: &ProductCode) -> Vec<String> {
-        offered_only(
-            self.config.product(code).map(|p| p.profile.optional_content.as_slice()).unwrap_or(&[]),
-        )
-    }
-
-    /// Record what a build offers, if it has changed.
-    ///
-    /// Saved, not held in memory: the list is the only thing standing
-    /// between the settings panel and a hardcoded guess, and a guess is what
-    /// put a 37 GiB texture pack in a plan nobody asked for.
-    pub(crate) fn remember_optional(&mut self, code: &ProductCode, offered: Vec<String>) {
-        let changed = self
-            .config
-            .product(code)
-            .is_some_and(|p| p.profile.optional_available != offered);
-        if !changed {
-            return;
-        }
-        if let Some(product) = self.config.product_mut(code) {
-            product.profile.optional_available = offered;
-        }
-        self.save_config();
     }
 
     /// The queue as the next start should find it.
@@ -480,19 +472,6 @@ impl Lightforge {
             });
         }
         self.saved_queue = self.queue_snapshot();
-    }
-
-    /// Opt one product in or out of one optional download.
-    pub(crate) fn set_optional(&mut self, code: &ProductCode, name: &str, on: bool) {
-        if let Some(product) = self.config.product_mut(code) {
-            let list = &mut product.profile.optional_content;
-            list.retain(|n| n != name);
-            if on {
-                list.push(name.to_owned());
-                list.sort();
-            }
-        }
-        self.save_config();
     }
 
     /// Whether a download, running or waiting, writes into `install`. What it

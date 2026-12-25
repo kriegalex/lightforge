@@ -45,6 +45,7 @@ pub mod preflight;
 pub mod product;
 pub mod proton;
 pub mod releases;
+pub mod removal;
 pub mod runtime;
 pub mod setup;
 mod staging;
@@ -59,7 +60,4 @@ pub mod tweaks;
 pub mod update;
 pub mod upgrade;
 
-pub use error::{CoreError, Result};
-pub use paths::Layout;
-pub use product::{Product, ProductCode, ProductProfile};
-pub use state::ActionState;
+pub use product::{Product, ProductCode};

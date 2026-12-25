@@ -75,7 +75,7 @@ impl Origin {
 
     /// The same question, with every place it looks passed in. `root` is
     /// where the system's own directories are read from.
-    pub fn detect_at(exe: &Path, home: &Path, cargo_home: Option<&Path>, root: &Path) -> Self {
+    pub(crate) fn detect_at(exe: &Path, home: &Path, cargo_home: Option<&Path>, root: &Path) -> Self {
         let bin_dir = exe.parent().unwrap_or(Path::new("/"));
         if bin_dir == home.join(".local/bin") {
             return Self::Installer { bin_dir: bin_dir.to_path_buf() };
@@ -154,8 +154,8 @@ impl Origin {
             ),
             Self::Checkout { repo } => Route::Instructions {
                 commands: vec![format!(
-                    "cd '{}' && git pull && cargo build --release",
-                    repo.display()
+                    "cd {} && git pull && cargo build --release",
+                    terminal::quote(repo)
                 )],
                 note: "This Lightforge was built from source, so the new version is built \
                        the same way."
@@ -490,6 +490,15 @@ mod tests {
         };
         assert!(commands[0].contains("git pull") && commands[0].contains(&*repo.to_string_lossy()));
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_checkout_path_with_a_quote_stays_one_shell_word() {
+        let repo = PathBuf::from("/home/u/Kenny's code/lightforge");
+        let Route::Instructions { commands, .. } = (Origin::Checkout { repo }).route("1.0.0") else {
+            panic!("a checkout gets instructions");
+        };
+        assert!(commands[0].starts_with(r"cd '/home/u/Kenny'\''s code/lightforge' && "), "{}", commands[0]);
     }
 
     #[test]

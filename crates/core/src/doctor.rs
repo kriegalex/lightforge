@@ -217,18 +217,13 @@ fn loader() -> Check {
     if runtime::has_32bit_loader() {
         return check("32-bit runtime", Status::Ok, "present", None);
     }
-    let hint = format!("Battle.net is 32-bit, the games are not; {}", fix(runtime::remedy()));
+    let hint = format!("Battle.net is 32-bit, the games are not; {}", fix(&runtime::remedy()));
     check("32-bit runtime", Status::Warn, "no 32-bit loader", Some(hint))
 }
 
 /// A distribution's remedy as one line of a hint.
-fn fix(remedy: runtime::Remedy) -> String {
-    match (remedy.command, remedy.note) {
-        (Some(command), Some(note)) => format!("on {}: {command} ({note})", remedy.distro),
-        (Some(command), None) => format!("on {}: {command}", remedy.distro),
-        (None, Some(note)) => note,
-        (None, None) => "install your distribution's 32-bit libraries".to_owned(),
-    }
+fn fix(remedy: &runtime::Remedy) -> String {
+    remedy.sentence().unwrap_or_else(|| "install your distribution's 32-bit libraries".to_owned())
 }
 
 /// `proton` is a Python script. Without an interpreter, starting it fails
@@ -292,7 +287,7 @@ fn vulkan_32bit(nvidia: Option<&str>) -> Check {
                 Some(version) => runtime::nvidia_remedy(version),
                 None => runtime::remedy(),
             };
-            let hint = format!("Battle.net closes before its login without one; {}", fix(remedy));
+            let hint = format!("Battle.net closes before its login without one; {}", fix(&remedy));
             check("32-bit vulkan", Status::Warn, "no 32-bit driver", Some(hint))
         }
         None => check("32-bit vulkan", Status::Ok, "unknown, ldconfig could not be read", None),
@@ -448,13 +443,7 @@ fn nvidia(version: &str) -> Vec<Check> {
     let gl32 = match runtime::has_32bit_lib("libGLX_nvidia.so.0") {
         Some(true) => check("nvidia 32-bit gl", Status::Ok, "present", None),
         Some(false) => {
-            let remedy = runtime::nvidia_remedy(version);
-            let fix = match (remedy.command, remedy.note) {
-                (Some(command), Some(note)) => format!("; on {}: {command} ({note})", remedy.distro),
-                (Some(command), None) => format!("; on {}: {command}", remedy.distro),
-                (None, Some(note)) => format!("; {note}"),
-                (None, None) => String::new(),
-            };
+            let fix = runtime::nvidia_remedy(version).sentence().map(|s| format!("; {s}")).unwrap_or_default();
             check(
                 "nvidia 32-bit gl",
                 Status::Warn,

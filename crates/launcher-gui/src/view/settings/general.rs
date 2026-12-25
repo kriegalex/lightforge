@@ -172,6 +172,12 @@ impl Lightforge {
                     switch("release notes", !self.config.patch_notes_muted, Message::ShowReleaseNotes),
                 ),
                 setting(
+                    "Remind me when setup is not finished",
+                    "A note at startup while Proton, the Wine prefix or Battle.net is missing.",
+                    self.hint("Ignore on the note turns this off."),
+                    switch("setup reminder", !self.config.setup_notice_muted, Message::ShowSetupNotice),
+                ),
+                setting(
                     "Tell me about new releases",
                     "Asks GitHub once at startup. Nothing is downloaded.",
                     self.hint(
@@ -348,6 +354,17 @@ impl Lightforge {
                     Message::PauseWhilePlaying,
                 ),
             ),
+            setting(
+                "Update before starting from the command line",
+                "lightforge play brings the game and its addons up to date first.",
+                self.hint(
+                    "For scripts and shortcuts nobody watches. PLAY in this window is not \
+                     affected: it offers Update when one is due. Addons follow Keep addons \
+                     up to date. With Battle.net running in the prefix, a due update stops \
+                     the start instead, since both write the same files.",
+                ),
+                switch("update on play", self.config.update_on_play, Message::UpdateOnPlay),
+            ),
         ])
     }
 
@@ -378,7 +395,7 @@ impl Lightforge {
         if let Some(dirs) = &self.dirs {
             rows.push(setting(
                 "Settings file",
-                tilde(&dirs.config_file()),
+                home_relative(&dirs.config_file()),
                 None,
                 secondary("Open folder", Message::OpenConfigFolder).enabled(true),
             ));
@@ -416,7 +433,7 @@ impl Lightforge {
             let more = check.hint.as_ref().map(|hint| muted(hint.clone(), theme::CAPTION));
             setting(
                 check.name.clone(),
-                lightforge_core::debug::scrub(&check.detail),
+                check.detail.clone(),
                 more,
                 text(check.status.label()).size(theme::LABEL).font(theme::MONO).color(color),
             )

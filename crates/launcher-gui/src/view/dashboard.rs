@@ -300,7 +300,7 @@ impl Lightforge {
             (Some(e), _) => problem(e),
             // The missing drive outranks the version line.
             (None, ActionState::Offline { drive }) => text(format!(
-                "{drive} is not mounted — the game is still on it, untouched"
+                "{drive} is not mounted: the game is still on it, untouched"
             ))
             .size(theme::LABEL)
             .color(theme::ERROR)
@@ -325,17 +325,6 @@ impl Lightforge {
         }
         if action.is_playable() {
             left = self.pre_download_lines(left);
-        }
-
-        // What would come beyond the base game (37 GiB of textures on Forever).
-        let opted = self.opted_optional(&self.selected.code);
-        if !opted.is_empty() && matches!(action, ActionState::Install | ActionState::Update { .. })
-        {
-            let names: Vec<String> = opted.iter().map(|t| optional_label(t)).collect();
-            left = left.push(muted(
-                format!("includes optional content: {}", names.join(", ")),
-                theme::CAPTION,
-            ));
         }
 
         left.push(self.product_links()).into()
@@ -474,7 +463,7 @@ impl Lightforge {
         let stoppable = session.is_some_and(|s| !s.stopping);
         let color = if session.is_some() { theme::ERROR } else { color };
         let primary = button(
-            container(text(label).size(theme::HEADING).color(iced::Color::WHITE))
+            container(text(label).size(theme::HEADING).color(theme::on(color)))
                 .center_x(Length::Fill),
         )
         .style(theme::filled_left(color))
@@ -507,7 +496,7 @@ impl Lightforge {
 
         // A split button, as Battle.net's. The cog is an image: the font has no U+2699.
         let gear = button(
-            image(gear_icon())
+            image(gear_icon_on(color))
                 .width(Length::Fixed(18.0))
                 .height(Length::Fixed(18.0)),
         )

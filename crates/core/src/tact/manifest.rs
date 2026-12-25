@@ -129,7 +129,7 @@ impl TagSet {
 
     /// Names in this set that `tags` does not define, so selection ignores
     /// them. Surfaced: a typo looks exactly like a geoip fact.
-    pub fn unknown_names<'a>(&'a self, tags: &[Tag]) -> Vec<&'a str> {
+    pub(crate) fn unknown_names<'a>(&'a self, tags: &[Tag]) -> Vec<&'a str> {
         let mut unknown: Vec<&str> = self
             .groups
             .iter()
@@ -404,31 +404,24 @@ impl DownloadManifest {
         (0..self.entries.len()).filter(|i| selection.selects(*i)).collect()
     }
 
+    /// The entries `tags` selects, in manifest order, for a pass that only
+    /// counts or sums: [`DownloadManifest::select`] collects and sorts.
+    pub fn selecting<'a>(&'a self, tags: &TagSet) -> impl Iterator<Item = &'a DownloadEntry> + 'a {
+        let selection = tags.against(&self.tags, self.entries.len());
+        self.entries.iter().enumerate().filter(move |(i, _)| selection.selects(*i)).map(|(_, e)| e)
+    }
+
     /// The entries `tags` selects, by priority then key: deterministic, which
     /// resume depends on.
     pub fn select(&self, tags: &TagSet) -> Vec<DownloadEntry> {
-        let selection = tags.against(&self.tags, self.entries.len());
-        let mut selected: Vec<DownloadEntry> = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| selection.selects(*i))
-            .map(|(_, e)| *e)
-            .collect();
+        let mut selected: Vec<DownloadEntry> = self.selecting(tags).copied().collect();
         selected.sort_unstable_by_key(|e| (e.priority, e.ekey));
         selected
     }
 
-    /// Total encoded bytes `tags` selects, without materialising the list.
     #[cfg(test)]
     pub fn selected_size(&self, tags: &TagSet) -> u64 {
-        let selection = tags.against(&self.tags, self.entries.len());
-        self.entries
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| selection.selects(*i))
-            .map(|(_, e)| e.size)
-            .sum()
+        self.selecting(tags).map(|e| e.size).sum()
     }
 
     /// Optional content this build offers that `tags` does not ask for.
@@ -438,19 +431,19 @@ impl DownloadManifest {
 
     /// The entries present only because `name` was opted in to, with the rest
     /// of `base` held fixed: what switching the option off leaves unneeded.
-    pub fn only_with(&self, base: &TagSet, name: &str) -> Vec<DownloadEntry> {
+    pub(crate) fn only_with(&self, base: &TagSet, name: &str) -> Vec<DownloadEntry> {
         let with = base
             .clone()
             .with_optional(base.optional().iter().cloned().chain([name.to_owned()]));
         let without = base
             .clone()
             .with_optional(base.optional().iter().filter(|n| *n != name).cloned());
-        let kept: std::collections::HashSet<_> =
-            self.selected_indices(&without).into_iter().collect();
-        self.selected_indices(&with)
-            .into_iter()
-            .filter(|i| !kept.contains(i))
-            .map(|i| self.entries[i])
+        let (with, without) = (with.against(&self.tags, self.entries.len()), without.against(&self.tags, self.entries.len()));
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| with.selects(*i) && !without.selects(*i))
+            .map(|(_, e)| *e)
             .collect()
     }
 }
@@ -758,7 +751,7 @@ mod tests {
         assert_eq!(manifest.selected_size(&tags), 600);
         assert!(
             manifest.optional_names(&tags).is_empty(),
-            "a category that covers everything is not on offer either — there is \
+            "a category that covers everything is not on offer either: there is \
              nothing to offer, and listing it invites opting in to the install itself"
         );
     }
